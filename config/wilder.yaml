@@ -28,16 +28,25 @@ flows:
   ramp_cfs_per_h: 6000            # ASSUMPTION: ~one Kaplan unit (6,000 cfs) per hour. Needs a source.
 
 inflow:
-  regulated:                      # CT at Wells River: below Fifteen Mile Falls; treated as known
-    site: "01138500"
-    lag_h: 8                      # McIndoes -> Wilder travel time (AW 2024; VT 401). TODO: verify
-  natural:                        # White River at West Hartford: unregulated proxy for the
-    site: "01144000"              # ~731 mi² ungauged local area; the only forecast component
-    scale: auto                   # k fitted so long-run volume balances (hydro/inputs.py)
-  validation:                     # Wilder outflow ≈ West Lebanon - 1.039 × White (White joins below Wilder)
-    outflow_site: "01144500"      # CT at West Lebanon
-    subtract_site: "01144000"
-    subtract_scale: 1.039         # White River gauge -> mouth drainage-area ratio (spike). TODO: verify
+  # Inflow = sum of components, each a USGS gauge × scale, shifted by lag_h.
+  # forecast: true -> forecast (persistence / NWM / perfect); false -> treated as known.
+  # At most one component may use scale: auto (fitted so long-run volume matches the validation outflow).
+  components:
+    - name: regulated             # CT at Wells River: below Fifteen Mile Falls (same owner)
+      site: "01138500"
+      lag_h: 8                    # McIndoes -> Wilder travel time (AW 2024; VT 401). Not verifiable from data
+      scale: 1.0
+      forecast: false
+    - name: natural               # White River at West Hartford: unregulated proxy for the
+      site: "01144000"            # ~731 mi² ungauged local area
+      lag_h: 0
+      scale: auto
+      forecast: true
+  validation:
+    # Observed outflow = Σ scale × gauge. Wilder: West Lebanon − 1.039 × White (White joins below Wilder)
+    outflow:
+      - {site: "01144500", scale: 1.0}      # CT at West Lebanon
+      - {site: "01144000", scale: -1.039}   # White River gauge -> mouth drainage-area ratio (spike). TODO: verify
 
 water_value:
   method: trailing_mean_da        # μ = η × mean day-ahead LMP over the prior lookback_days

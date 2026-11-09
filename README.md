@@ -22,12 +22,32 @@ pip install -r requirements.txt
 
 The solver is HiGHS, installed via `highspy`; no license needed.
 
+## Data
+
+Raw data is downloaded automatically the first time it is needed and stored in `data/raw/`
+(one file per USGS gauge and per ISO-NE price node). Later runs fetch only missing dates.
+
+- Flow: USGS Water Data API (`api.waterdata.usgs.gov/ogcapi/v0`), 15-min discharge
+- Prices: ISO-NE public day-ahead LMP reports, by node
+
+## Reproduce
+
+Run from the repo root:
+
+```bash
+python -m scripts.check_inputs config/wilder.yaml   # build inputs, data sense checks
+```
+
 ## Layout
 
 ```
 config/<plant>.yaml   plant parameters with sources (one file per plant)
 hydro/                library code
-  config.py           load a plant config and derive model units
+  plant.py            load a plant config and derive model units
+  sources/            data downloads (usgs.py, isone.py)
+  inputs.py           build a plant's hourly inputs; inflow decomposition checks
+scripts/              one script per result; logic lives in hydro/
+data/raw/             downloaded data
 ```
 
-Data fetching, the model, the rolling simulation and the toy example are in progress (PLAN.md §10).
+The model, the rolling simulation and the toy example are in progress (PLAN.md §10).

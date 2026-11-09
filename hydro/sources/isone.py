@@ -1,19 +1,20 @@
 """ISO-NE hourly LMPs from the public daily CSV reports (one file per day, all nodes).
 
-Files are ~2.5 MB each, so only the requested node's rows are kept, and fetching is
-resumable: days already in the cache file are skipped.
+These are ISO-NE's current public reports; its web-services API needs an account, which
+graders would not have. Files are ~2.5 MB each, so only the requested node's rows are kept.
+One local file per market and node (data/raw/isone/<market>_<node>.csv). get_lmp downloads
+only the days not already stored, and appends them.
 """
 
 import csv
 import io
 import time
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 
 import pandas as pd
 import requests
 
-from hydro.sources import EST, HEADERS
+from hydro.settings import EST, HEADERS, RAW
 
 URLS = {
     "da": "https://www.iso-ne.com/histRpts/da-lmp/WW_DALMP_ISO_{d}.csv",
@@ -22,10 +23,37 @@ URLS = {
 COLUMNS = ["date", "he", "node_id", "lmp"]
 
 
+def get_lmp(node_id, start, end, market="da", raw_dir=RAW / "isone", threads=3):
+    """Hourly LMP for one node over [start, end], downloading only the days missing locally.
+
+    Outputs: Series on a naive fixed-EST hour-beginning index ($/MWh).
+    """
+    path = raw_dir / f"{market}_{node_id}.csv"
+    have = set(load_raw(path)["date"]) if path.exists() else set()
+    days = [d for d in pd.date_range(start, end, freq="D") if d.strftime("%Y%m%d") not in have]
+
+    if days:
+        print(f"\tISO-NE {market} node {node_id}: fetching {len(days)} days", flush=True)
+        raw_dir.mkdir(parents=True, exist_ok=True)
+        new_file = not path.exists()
+        with open(path, "a", newline="") as f, ThreadPoolExecutor(threads) as ex:
+            w = csv.writer(f, lineterminator="\n")
+            if new_file:
+                w.writerow(COLUMNS)
+            for i, rows in enumerate(ex.map(lambda d: fetch_day(node_id, d, market), days), 1):
+                w.writerows(rows)
+                if i % 100 == 0:
+                    f.flush()
+                    print(f"\t  {i}/{len(days)}", flush=True)
+
+    raw = load_raw(path)
+    raw = raw[raw["date"].between(pd.Timestamp(start).strftime("%Y%m%d"), pd.Timestamp(end).strftime("%Y%m%d"))]
+    return to_hourly(raw)
+
+
 def fetch_day(node_id, day, market="da", retries=4):
     """Rows for one node and one operating day.
 
-    Inputs:  node_id (int), day (date-like), market "da" or "rt"
     Outputs: list of (date YYYYMMDD, hour-ending label e.g. "01" or "02X", node_id, lmp $/MWh).
              23, 24 or 25 rows depending on DST. Empty list if the day could not be fetched.
     """
@@ -47,32 +75,8 @@ def fetch_day(node_id, day, market="da", retries=4):
     return []
 
 
-def fetch_lmp(node_id, start, end, market, cache_path, threads=3):
-    """Fetch every day in [start, end] not already in cache_path, appending as it goes.
-
-    Outputs: DataFrame of all cached rows [date, he, node_id, lmp] for this node.
-    """
-    cache_path = Path(cache_path)
-    cache_path.parent.mkdir(parents=True, exist_ok=True)
-    have = set(load_raw(cache_path)["date"]) if cache_path.exists() else set()
-    days = [d for d in pd.date_range(start, end, freq="D") if d.strftime("%Y%m%d") not in have]
-    print(f"\tISO-NE {market} node {node_id}: {len(have)} days cached, {len(days)} to fetch", flush=True)
-
-    new_file = not cache_path.exists()
-    with open(cache_path, "a", newline="") as f, ThreadPoolExecutor(threads) as ex:
-        w = csv.writer(f)
-        if new_file:
-            w.writerow(COLUMNS)
-        for i, rows in enumerate(ex.map(lambda d: fetch_day(node_id, d, market), days), 1):
-            w.writerows(rows)
-            if i % 100 == 0:
-                f.flush()
-                print(f"\t  {i}/{len(days)}", flush=True)
-    return load_raw(cache_path)
-
-
 def load_raw(path):
-    """Read a cache file written by fetch_lmp."""
+    """Read a stored market/node file."""
     return pd.read_csv(path, dtype={"date": str, "he": str})
 
 

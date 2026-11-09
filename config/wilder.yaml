@@ -1,0 +1,49 @@
+# Wilder Dam (Connecticut River, NH/VT). Great River Hydro, FERC P-1892, ISO-NE.
+# Only sourced values, in source units. hydro/config.py derives model units (cfs·h, MWh/cfs·h).
+# Sources:
+#   NH 401  = NH DES Water Quality Certification 2025-FERC-003 (filed 2025-04-21)
+#   VT 401  = VT ANR 401 Certification (filed 2025-04-17)
+#   FEIS    = FERC Final Environmental Impact Statement (2026-01-30)
+#   AW 2024 = American Whitewater et al. comments to FERC (2024-05-13)
+
+name: wilder
+ferc_project: P-1892
+
+price:
+  iso: isone
+  node_id: 620                    # UN.WILDER 13.8WILD (name contains two spaces; filter by ID)
+
+plant:
+  q_max_cfs: 11700                # NH 401 Tables C-2/C-3: max station generating capacity (actual)
+  capacity_mw: 35.6               # AW 2024
+  eta_mwh_per_cfs_h: 0.00304      # = 35.6 MW / 11,700 cfs. TODO: check vs EIA-923. Scales revenue only.
+
+reservoir:
+  band_ft: [382.0, 384.5]         # current practice, VT 401 ¶73-75 (authorized 380.0-385.0)
+  storage_af_per_ft: 2670         # FEIS Table 3.3.2-8: 13,350 AF usable over 5 ft
+  v0: midpoint                    # initial pond level ("midpoint" or a level in ft); warm-up removes its effect
+
+flows:
+  min_flow_cfs: 675               # current license minimum flow (or inflow, if less), VT 401
+  ramp_cfs_per_h: 6000            # ASSUMPTION: ~one Kaplan unit (6,000 cfs) per hour. Needs a source.
+
+inflow:
+  regulated:                      # CT at Wells River: below Fifteen Mile Falls; treated as known
+    site: "01138500"
+    lag_h: 8                      # McIndoes -> Wilder travel time (AW 2024; VT 401). TODO: verify
+  natural:                        # White River at West Hartford: unregulated proxy for the
+    site: "01144000"              # ~731 mi² ungauged local area; the only forecast component
+    scale: auto                   # k fitted so long-run volume balances (hydro/inputs.py)
+  validation:                     # Wilder outflow ≈ West Lebanon - 1.039 × White (White joins below Wilder)
+    outflow_site: "01144500"      # CT at West Lebanon
+    subtract_site: "01144000"
+    subtract_scale: 1.039         # White River gauge -> mouth drainage-area ratio (spike). TODO: verify
+
+water_value:
+  method: trailing_mean_da        # μ = η × mean day-ahead LMP over the prior lookback_days
+  lookback_days: 365
+
+recreation:
+  flow_cfs: 5000                  # VT 401 Table 28 (Study 31): surfable ~4,700-6,700 cfs; measured at the dam for the toy
+  hours: [10, 14]                 # release window, hour-beginning EST, [start, end)
+  calendar: [saturday]            # fixed release days

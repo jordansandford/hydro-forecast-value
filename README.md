@@ -36,6 +36,8 @@ Run from the repo root:
 
 ```bash
 python -m scripts.check_inputs config/wilder.yaml   # build inputs, data sense checks
+python -m scripts.check_model                       # hand-solved model sense checks
+python -m scripts.run_toy config/wilder.yaml        # toy example: storm periods, figures, summary table
 ```
 
 ## Layout
@@ -46,8 +48,11 @@ hydro/                library code
   plant.py            load a plant config and derive model units
   sources/            data downloads (usgs.py, isone.py)
   inputs.py           build a plant's hourly inputs; inflow decomposition checks
+  forecasts.py        perfect and persistence inflow forecasts
+  model.py            one planning window LP
+  simulate.py         rolling-horizon operation and real-time step
 scripts/              one script per result; logic lives in hydro/
 data/raw/             downloaded data
 ```
 
-The model, the rolling simulation and the toy example are in progress (PLAN.md §10).
+Outputs go to `results/` and `figures/` (git-ignored for now).

@@ -21,11 +21,11 @@ plant:
 reservoir:
   band_ft: [382.0, 384.5]         # current practice, VT 401 ¶73-75 (authorized 380.0-385.0)
   storage_af_per_ft: 2670         # FEIS Table 3.3.2-8: 13,350 AF usable over 5 ft
-  v0: midpoint                    # initial pond level ("midpoint" or a level in ft); warm-up removes its effect
+  v0: midpoint                    # initial pond level ("midpoint" or a level in ft), the same for every case
 
 flows:
   min_flow_cfs: 675               # current license minimum flow (or inflow, if less), VT 401
-  ramp_cfs_per_h: 6000            # ASSUMPTION: ~one Kaplan unit (6,000 cfs) per hour. Needs a source.
+  ramp_cfs_per_h: 4000            # observed: p99 hourly change in outflow at West Lebanon, 2022-12 to 2026-10 (scripts/check_inputs.py)
 
 inflow:
   # Inflow = sum of components, each a USGS gauge × scale, shifted by lag_h.

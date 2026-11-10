@@ -8,7 +8,7 @@ Writes:
     data/processed/<plant>_hourly.csv          model inputs
     results/data_check/daily_balance.csv       daily water-balance residuals
     results/data_check/lag_scan_<site>.csv     lag correlation for lagged components
-    results/data_check/toy_candidates.csv      candidate toy periods (moderate storms)
+    results/data_check/toy_candidates.csv      candidate toy storms, ranked by natural-flow rise
     figures/data_check.png                     inflow vs outflow, residuals, monthly bias
 """
 
@@ -24,10 +24,12 @@ from hydro.inputs import build_hourly, check_balance, forecast_columns, lag_scan
 OUT = RESULTS / "data_check"
 BLUE, ORANGE, GRAY = "#2a78d6", "#eb6834", "#8a8984"
 
-# Toy-period screen: summer/fall, moderate storm (PLAN.md §1)
-SEASON = range(6, 11)                 # Jun-Oct
-PEAK_RANGE = (8000, 11700)            # peak total inflow in the period (cfs)
-PERIOD_D, WARMUP_D, WINDOW_D = 7, 3, 7
+SEASON = range(6, 11)                 # Jun-Oct, for the summer forecast-share statistic
+
+# Toy-period screen (PLAN.md §1): storms in the forecast part of inflow
+STORM_MONTHS = range(5, 12)           # May-Nov (avoids ice and most snowmelt)
+PRE_D, PERIOD_D, WINDOW_D = 1, 7, 7   # period starts PRE_D days before the storm peak
+SPACING_D = 10                        # keep candidates at least this many days apart
 
 
 def main():
@@ -57,10 +59,14 @@ def main():
     daily.to_csv(OUT / "daily_balance.csv")
     report_balance(daily, plant)
 
-    cands = toy_candidates(df)
+    ramp = df["outflow_obs"].diff().abs()  # source for the config's ramp limit
+    print(f"\tobserved hourly change in outflow (cfs/h): p95 {ramp.quantile(0.95):,.0f}, "
+          f"p99 {ramp.quantile(0.99):,.0f}, max {ramp.max():,.0f}; config ramp {plant['model']['f_ramp']:,.0f}")
+
+    cands = toy_candidates(df, plant)
     cands.to_csv(OUT / "toy_candidates.csv", index=False)
-    print("\ttoy candidates (top 8):")
-    print(cands.head(8).to_string(index=False, float_format=lambda x: f"{x:,.1f}"))
+    print("\ttoy candidates (top 12, by rise in the forecast part of inflow):")
+    print(cands.head(12).to_string(index=False, float_format=lambda x: f"{x:,.1f}"))
 
     plot(daily, plant)
     print("\twrote figures/data_check.png")
@@ -89,35 +95,39 @@ def report_balance(daily, plant):
     print("\tmonthly mean residual (cfs): " + ", ".join(f"{i}:{v:,.0f}" for i, v in m.items()))
 
 
-def toy_candidates(df):
-    """Rank 7-day periods with a moderate surge in forecast inflow and clean data.
+def toy_candidates(df, plant):
+    """Rank storms by the absolute rise in the forecast part of inflow, with clean data.
 
-    Each candidate needs approved, complete data for warm-up + period + look-ahead window.
-    surge = max forecastable flow in the period / its median over the warm-up days.
+    For each candidate peak day: rise = daily max of the forecast part − its lowest daily mean
+    over the 3 days before. The period runs from PRE_D days before the peak for PERIOD_D days;
+    it needs approved, complete data through the end of the last look-ahead window.
+    hours_over_cap counts hours with total inflow above turbine capacity (the plant then runs
+    flat out under any forecast, so those hours carry little forecast value).
     """
+    fc = df["forecastable"]
+    peak = fc.resample("D").max()
+    base = fc.resample("D").mean().shift(1).rolling(3).min()
     rows = []
-    for start in pd.date_range(df.index.min().normalize() + pd.Timedelta(days=WARMUP_D),
-                               df.index.max().normalize() - pd.Timedelta(days=PERIOD_D + WINDOW_D), freq="D"):
-        if start.month not in SEASON:
+    for day in peak.index:
+        if day.month not in STORM_MONTHS or pd.isna(base[day]):
             continue
-        span = df.loc[start - pd.Timedelta(days=WARMUP_D): start + pd.Timedelta(days=PERIOD_D + WINDOW_D, hours=-1)]
-        if span[["lmp_da", "inflow", "outflow_obs"]].isna().any().any() or not span["approved"].all():
-            continue
+        start = day - pd.Timedelta(days=PRE_D)
         per = df.loc[start: start + pd.Timedelta(days=PERIOD_D, hours=-1)]
-        warm = df.loc[start - pd.Timedelta(days=WARMUP_D): start - pd.Timedelta(hours=1)]
-        peak = per["inflow"].max()
-        if not PEAK_RANGE[0] <= peak <= PEAK_RANGE[1]:
+        span = df.loc[start: start + pd.Timedelta(days=PERIOD_D + WINDOW_D, hours=-1)]
+        if len(span) < 24 * (PERIOD_D + WINDOW_D) or span[["lmp_da", "inflow"]].isna().any().any() \
+                or not span["approved"].all():
             continue
-        rows.append({"start": start.date(), "peak_inflow": peak, "peak_forecastable": per["forecastable"].max(),
-                     "surge": per["forecastable"].max() / warm["forecastable"].median(),
+        rows.append({"storm": day.date(), "peak_forecastable": peak[day], "rise": peak[day] - base[day],
+                     "peak_inflow": per["inflow"].max(),
+                     "hours_over_cap": int((per["inflow"] > plant["model"]["q_max"]).sum()),
                      "lmp_mean": per["lmp_da"].mean(), "lmp_max": per["lmp_da"].max()})
-    c = pd.DataFrame(rows).sort_values("surge", ascending=False)
-    keep, taken = [], []  # drop candidates overlapping a better one
+    c = pd.DataFrame(rows).sort_values("rise", ascending=False)
+    keep, taken = [], []  # drop candidates overlapping a bigger one
     for _, row in c.iterrows():
-        s = pd.Timestamp(row["start"])
-        if all(abs((s - t).days) >= PERIOD_D for t in taken):
+        d = pd.Timestamp(row["storm"])
+        if all(abs((d - t).days) >= SPACING_D for t in taken):
             keep.append(row)
-            taken.append(s)
+            taken.append(d)
     return pd.DataFrame(keep)
 
 

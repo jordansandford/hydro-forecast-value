@@ -5,7 +5,7 @@ Usage (from the repo root):
 
 For each storm date, the simulated (and reported) period starts PRE_D days before the storm and
 runs PERIOD_D days. Every case starts at the same pond level; revenue is adjusted for the change
-in stored water, valued at μ. Cases: perfect and persistence (both with fixed releases), and
+in stored water, valued at μ. Cases: perfect, persistence and NWM (all with fixed releases), and
 perfect without releases (to price the releases).
 
 Writes:
@@ -29,15 +29,20 @@ from hydro.simulate import period_metrics, run_rolling
 OUT = RESULTS / "toy"
 # Storm dates = day the natural (forecast) inflow peaks; from results/data_check/toy_candidates.csv.
 # 2025-10-31: the toy example (natural storm on low upstream flow; shows pre-storm drawdown);
-# 2023-10-08: largest natural storm that stays below turbine capacity;
-# 2023-08-17: similar size, 14 h above capacity; 2024-09-26: smaller storm.
-STORMS = ["2025-10-31", "2023-10-08", "2023-08-17", "2024-09-26"]
-CASES = {"perfect": ("perfect", True), "persistence": ("persistence", True), "perfect_no_release": ("perfect", False)}
+# 2023-10-08: largest natural storm that stays below turbine capacity; 2024-09-26: smaller storm.
+# Storms before 2023-09-20 (e.g. 2023-08-17) are excluded: NWM v3.0 starts then, and earlier
+# forecasts come from a different model version.
+STORMS = ["2025-10-31", "2023-10-08", "2024-09-26"]
+CASES = {"perfect": ("perfect", True), "persistence": ("persistence", True), "nwm": ("nwm", True),
+         "perfect_no_release": ("perfect", False)}
+FORECASTS = ("perfect", "persistence", "nwm")  # cases plotted and compared to perfect foresight
 PRE_D, PERIOD_D, WINDOW_D = 1, 7, 7
 DATA_START, DATA_END = "2022-12-01", "2026-10-31"  # full record, so the natural scale k is fitted on it
 
 BLUE, ORANGE, AQUA = "#2a78d6", "#eb6834", "#1baf7a"
-DARK, GRID = "#52514e", "#8a8984"
+DARK, GRID, SHADE = "#52514e", "#8a8984", "#e6e5e1"
+COLORS = {"perfect": BLUE, "persistence": ORANGE, "nwm": AQUA}
+LABELS = {"perfect": "Perfect", "persistence": "Persistence", "nwm": "NWM"}
 LEGEND = {"frameon": False, "loc": "upper left", "bbox_to_anchor": (1.01, 1), "fontsize": 9}
 
 
@@ -81,62 +86,67 @@ def case_metrics(plant, df, storm, case, hourly, log):
 def summarize(cases):
     """One row per storm.
 
-    loss_pct          revenue loss of persistence relative to perfect foresight (% of perfect)
+    loss_<forecast>   revenue loss relative to perfect foresight (% of perfect)
     release_cost_pct  revenue given up for the scheduled releases (% of revenue without releases)
     """
     rows = []
     for storm, g in cases.groupby("storm", sort=False):
-        r = g.set_index("case")["adj_revenue"]
-        rows.append({
-            "storm": storm,
-            "perfect": r["perfect"], "persistence": r["persistence"],
-            "loss_pct": 100 * (r["perfect"] - r["persistence"]) / r["perfect"],
-            "release_cost_pct": 100 * (r["perfect_no_release"] - r["perfect"]) / r["perfect_no_release"],
-            "forced_h_persistence": g.set_index("case").at["persistence", "forced_h"],
-            "ramp_waived_days": g["ramp_waived_days"].sum(),
-            "spill_af": g["spill_af"].max(),
-            "solve_ms": g["solve_ms"].mean(),
-        })
+        c = g.set_index("case")
+        r = c["adj_revenue"]
+        row = {"storm": storm, **{f: r[f] for f in FORECASTS}}
+        for f in FORECASTS[1:]:
+            row[f"loss_{f}_pct"] = 100 * (r["perfect"] - r[f]) / r["perfect"]
+        row["release_cost_pct"] = 100 * (r["perfect_no_release"] - r["perfect"]) / r["perfect_no_release"]
+        for f in FORECASTS[1:]:
+            row[f"forced_h_{f}"] = c.at[f, "forced_h"]
+        row.update({"ramp_waived_days": g["ramp_waived_days"].sum(), "spill_af": g["spill_af"].max(),
+                    "solve_ms": g["solve_ms"].mean()})
+        rows.append(row)
     return pd.DataFrame(rows)
 
 
 def plot(plant, df, storm, runs):
-    """Price, natural inflow, outflow and pond level over the simulated period: perfect vs persistence.
+    """Price, natural inflow, outflow and pond level over the simulated period, for each forecast.
 
     The inflow panel shows only the forecast (natural) part: known components such as upstream
-    releases are identical in every case, so subtracting them isolates the forecast error.
+    releases are identical in every case, so subtracting them isolates the forecast error. Each
+    forecast line is the forecast used for that day's committed schedule (made at midnight).
     """
-    pf, ps = runs["perfect"], runs["persistence"]
-    t = pf.index
+    t = runs["perfect"].index
     known = df.loc[t, [c["name"] for c in plant["inflow"]["components"] if not c["forecast"]]].sum(axis=1)
-    fig, ax = plt.subplots(4, 1, figsize=(10, 9), sharex=True)
+    fig, ax = plt.subplots(4, 1, figsize=(10, 9.5), sharex=True)
 
     for a in ax:  # shade release hours
-        for h in t[pf["rec_flow"] > 0]:
-            a.axvspan(h, h + pd.Timedelta(hours=1), color=AQUA, alpha=0.15, lw=0)
-    release_patch = plt.Rectangle((0, 0), 1, 1, color=AQUA, alpha=0.15)
+        for h in t[runs["perfect"]["rec_flow"] > 0]:
+            a.axvspan(h, h + pd.Timedelta(hours=1), color=SHADE, lw=0)
+    release_patch = plt.Rectangle((0, 0), 1, 1, color=SHADE)
 
-    ax[0].plot(t, pf["lmp_da"], color=DARK, lw=1.2, drawstyle="steps-post")
+    ax[0].plot(t, runs["perfect"]["lmp_da"], color=DARK, lw=1.2, drawstyle="steps-post")
     ax[0].set(title="Day-ahead price", ylabel="$/MWh")
     ax[0].legend([release_patch], ["Scheduled release"], **LEGEND)
 
-    ax[1].plot(t, pf["inflow"] - known, color=DARK, lw=1.4, drawstyle="steps-post", label="Actual\n(= perfect forecast)")
-    ax[1].plot(t, ps["inflow_fc"] - known, color=ORANGE, lw=1.4, ls="--", drawstyle="steps-post",
-               label="Persistence forecast")
+    ax[1].plot(t, runs["perfect"]["inflow"] - known, color=DARK, lw=1.4, drawstyle="steps-post",
+               label="Actual\n(= perfect forecast)")
+    for f in FORECASTS[1:]:
+        ax[1].plot(t, runs[f]["inflow_fc"] - known, color=COLORS[f], lw=1.4, ls="--", drawstyle="steps-post",
+                   label=f"{LABELS[f]} forecast")
     ax[1].set(title="Natural inflow", ylabel="cfs")
     ax[1].legend(**LEGEND)
 
-    ax[2].plot(t, pf["q"] + pf["s"], color=BLUE, lw=1.2, drawstyle="steps-post", label="Perfect")
-    ax[2].plot(t, ps["q"] + ps["s"], color=ORANGE, lw=1.2, drawstyle="steps-post", label="Persistence")
+    for f in FORECASTS:
+        h = runs[f]
+        ax[2].plot(t, h["q"] + h["s"], color=COLORS[f], lw=1.1, drawstyle="steps-post", label=LABELS[f])
     ax[2].axhline(plant["model"]["q_max"], color=GRID, lw=0.8, ls=":", label="Turbine capacity")
     ax[2].set(title="Outflow (turbines + spill)", ylabel="cfs")
     ax[2].legend(**LEGEND)
 
     lo, hi = plant["reservoir"]["band_ft"]
-    ax[3].plot(t, pf["elev_ft"], color=BLUE, lw=1.5, label="Perfect")
-    ax[3].plot(t, ps["elev_ft"], color=ORANGE, lw=1.5, label="Persistence")
-    f = ps["forced"]
-    ax[3].scatter(t[f], ps["elev_ft"][f], color=ORANGE, s=14, zorder=3, label="Forced deviation\n(persistence)")
+    for f in FORECASTS:
+        h = runs[f]
+        ax[3].plot(t, h["elev_ft"], color=COLORS[f], lw=1.5, label=LABELS[f])
+        if h["forced"].any():
+            ax[3].scatter(t[h["forced"]], h["elev_ft"][h["forced"]], color=COLORS[f], s=14, zorder=3)
+    ax[3].scatter([], [], color=GRID, s=14, label="Forced deviation")
     for i, y in enumerate((lo, hi)):
         ax[3].axhline(y, color=GRID, lw=0.8, ls=":", label="Operating band" if i == 0 else None)
     ax[3].set(title="Pond level", ylabel="ft")

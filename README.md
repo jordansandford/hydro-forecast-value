@@ -29,6 +29,8 @@ Raw data is downloaded automatically the first time it is needed and stored in `
 
 - Flow: USGS Water Data API (`api.waterdata.usgs.gov/ogcapi/v0`), 15-min discharge
 - Prices: ISO-NE public day-ahead LMP reports, by node
+- Forecasts: NOAA National Water Model medium-range forecasts from the public archive on Google
+  Cloud, read with HTTP range requests (only the streamflow chunk of each file is downloaded)
 
 ## Reproduce
 
@@ -48,9 +50,9 @@ python -m scripts.run_sensitivity config/wilder.yaml  # μ check and storage swe
 config/<plant>.yaml   plant parameters with sources (one file per plant)
 hydro/                library code
   plant.py            load a plant config and derive model units
-  sources/            data downloads (usgs.py, isone.py)
+  sources/            data downloads (usgs.py, isone.py, nwm.py)
   inputs.py           build a plant's hourly inputs; inflow decomposition checks
-  forecasts.py        perfect and persistence inflow forecasts
+  forecasts.py        perfect, persistence and NWM inflow forecasts
   model.py            one planning window LP
   simulate.py         rolling-horizon operation and real-time step
 scripts/              one script per result; logic lives in hydro/

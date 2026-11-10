@@ -42,6 +42,7 @@ inflow:
       lag_h: 0
       scale: auto
       forecast: true
+      nwm_feature_id: 6084505     # NWM reach at USGS 01144000 (NWPS gauge WEHV1 crosswalk; NWM nudges this reach)
   validation:
     # Observed outflow = Σ scale × gauge. Wilder: West Lebanon − 1.039 × White (White joins below Wilder)
     outflow:

@@ -3,13 +3,19 @@
 Each day at midnight: forecast inflow for the window, solve the window LP, commit day 1's
 hourly schedule, play it against actual inflow (deviating only to stay within the pond
 range), settle at the day-ahead price, and start the next day from the realized pond level.
+
+Rule hierarchy: the pond range and minimum flow are hard; the ramp limit gives way when it
+conflicts with them. In the real-time step, forced deviations ignore the ramp. At the day
+boundary, if the turbine flow inherited from the previous day makes the window infeasible
+(e.g. turbines high, pond nearly empty, less inflow than expected), the ramp link to that
+previous hour is waived for that day only; such days are logged (ramp_waived).
 """
 
 import numpy as np
 import pandas as pd
 
 from hydro.forecasts import inflow_forecast
-from hydro.model import solve_window
+from hydro.model import InfeasibleWindow, solve_window
 
 TOL = 1e-6
 
@@ -74,21 +80,22 @@ def realize_day(plant, q_plan, s_plan, inflow, v0, rec_flow=None):
     return {"q": q, "s": s, "v": v, "forced": forced, "rec_short": rec_short}
 
 
-def run_rolling(plant, df, start, end, method, window_days=7, releases=True, solver="highs"):
+def run_rolling(plant, df, start, end, method, window_days=7, releases=True, mu_scale=1.0, solver="highs"):
     """Simulate daily rolling operation from `start` to `end` (inclusive days).
 
     df must extend window_days beyond `end` (for the look-ahead) and contain the lookback
-    period for the water value before `start`.
+    period for the water value before `start`. mu_scale multiplies the water value μ
+    (sensitivity checks only).
 
     Outputs: (hourly DataFrame, solve log DataFrame)
         hourly: lmp_da, inflow (actual), inflow_fc (forecast used), rec_flow, q_plan, s_plan,
                 q, s, v, elev_ft, forced, rec_short, revenue ($)
-        log:    one row per daily solve: day, mu, obj, v0, status, build/solve/total time
+        log:    one row per daily solve: day, mu, obj, v0, status, ramp_waived, build/solve/total time
     """
     p = plant["model"]
     H = 24 * window_days
     rec_all = release_schedule(plant, df.index) if releases else pd.Series(0.0, index=df.index)
-    v0, prev_outflow = p["v0"], None
+    v0, prev_q = p["v0"], None
     hourly, log = [], []
 
     for day in pd.date_range(start, end, freq="D"):
@@ -98,9 +105,12 @@ def run_rolling(plant, df, start, end, method, window_days=7, releases=True, sol
             raise ValueError(f"incomplete data for the window starting {t0.date()}")
         fc = inflow_forecast(plant, df, t0, H, method)
         rec = rec_all.loc[win.index].to_numpy()
-        mu = water_value(plant, df, t0)
+        mu = mu_scale * water_value(plant, df, t0)
 
-        sol = solve_window(plant, win["lmp_da"], fc, v0, mu, rec, prev_outflow, solver)
+        try:
+            sol, waived = solve_window(plant, win["lmp_da"], fc, v0, mu, rec, prev_q, solver), False
+        except InfeasibleWindow:  # rule hierarchy: waive the ramp link to the previous day
+            sol, waived = solve_window(plant, win["lmp_da"], fc, v0, mu, rec, None, solver), True
 
         day_idx = win.index[:24]
         act = realize_day(plant, sol["q"][:24], sol["s"][:24], win["inflow"].to_numpy()[:24], v0, rec[:24])
@@ -110,13 +120,48 @@ def run_rolling(plant, df, start, end, method, window_days=7, releases=True, sol
             "q": act["q"], "s": act["s"], "v": act["v"], "forced": act["forced"], "rec_short": act["rec_short"],
         }, index=day_idx))
         log.append({"day": t0.date(), "mu": mu, "obj": sol["obj"], "v0": v0, "status": sol["status"],
+                    "ramp_waived": waived,
                     "build_time": sol["build_time"], "solve_time": sol["solve_time"], "total_time": sol["total_time"]})
 
         v0 = act["v"][-1]
-        prev_outflow = act["q"][-1] + act["s"][-1]
+        prev_q = act["q"][-1]
 
     out = pd.concat(hourly)
     out.index.name = "t"
     out["elev_ft"] = plant["reservoir"]["band_ft"][0] + out["v"] / p["cfs_h_per_ft"]
     out["revenue"] = out["lmp_da"] * p["eta"] * out["q"]
     return out, pd.DataFrame(log)
+
+
+def period_metrics(plant, df, hourly, v0=None):
+    """Totals for a simulated period, with revenue adjusted for the change in stored water.
+
+    adj_revenue = revenue + μ × (end storage − start storage), with μ the water value at the
+    start of the period, so cases that end with more or less water are compared fairly.
+    v0 is the storage at the start (default: the plant's initial storage).
+    """
+    v0 = plant["model"]["v0"] if v0 is None else v0
+    mu = water_value(plant, df, hourly.index[0])
+    storage_value = mu * (hourly["v"].iloc[-1] - v0)
+    return {
+        "revenue": hourly["revenue"].sum(),
+        "storage_change_value": storage_value,
+        "adj_revenue": hourly["revenue"].sum() + storage_value,
+        "spill_af": hourly["s"].sum() / 12.1,  # cfs·h -> acre-ft
+        "forced_h": int(hourly["forced"].sum()),
+        "rec_short_h": int((hourly["rec_short"] > 1).sum()),
+    }
+
+
+def daily_adjusted_revenue(plant, df, hourly, v0=None):
+    """Per-day revenue adjusted for that day's change in stored water (valued at that day's μ).
+
+    Differences between cases of these daily values show *when* forecast value is earned.
+    """
+    v0 = plant["model"]["v0"] if v0 is None else v0
+    days = hourly.index.normalize().unique()
+    v_end = hourly["v"].resample("D").last().loc[days]
+    v_start = v_end.shift(1).fillna(v0)
+    mu = pd.Series([water_value(plant, df, d) for d in days], index=days)
+    rev = hourly["revenue"].resample("D").sum().loc[days]
+    return rev + mu * (v_end - v_start)

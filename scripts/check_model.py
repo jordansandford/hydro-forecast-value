@@ -36,10 +36,11 @@ def main():
     r = solve_window(tiny_plant(), [10, 20], [0, 0], v0=6, mu=15)
     results += [check("water value q", r["q"], [0, 5]), check("water value obj", r["obj"], 115)]
 
-    # 3. Pond full and inflow 8/h with turbine 5: the rest must spill (3/h), storage stays full.
-    #    (mu > 0 so keeping the water beats spilling it at the end; with mu = 0 that is a tie.)
+    # 3. Pond full and inflow 8/h with turbine 5: 6 units must spill in total and the pond ends full.
+    #    (mu > 0 so keeping the water beats spilling it at the end; when in the two hours the
+    #    6 units spill is a tie, so check the total.)
     r = solve_window(tiny_plant(), [10, 20], [8, 8], v0=10, mu=1)
-    results += [check("spill s", r["s"], [3, 3]), check("spill v", r["v"], [10, 10])]
+    results += [check("spill total", r["s"].sum(), 6), check("spill q", r["q"], [5, 5]), check("spill v end", r["v"][-1], 10)]
 
     # 4. Minimum flow 2 with inflow 1: required outflow is min(2, 1) = 1 in each hour,
     #    even at a $0 price. Pond starts empty, so q = [1, 1].
@@ -48,8 +49,13 @@ def main():
 
     # 5. Ramp limit 2 from a previous outflow of 0: outflow can reach at most 2 then 4,
     #    so the $20 hour can't run at full capacity.
-    r = solve_window(tiny_plant(f_ramp=2), [10, 20], [0, 0], v0=10, mu=0, prev_outflow=0)
+    r = solve_window(tiny_plant(f_ramp=2), [10, 20], [0, 0], v0=10, mu=0, prev_q=0)
     results += [check("ramp q", r["q"], [2, 4])]
+
+    # 5b. Ramp limits turbines, not spill: pond full, previous turbine flow 0, inflow jumps to 8,
+    #     ramp limit 2. Turbines can only reach 2 then 4, so the rest spills: s = [6, 4].
+    r = solve_window(tiny_plant(f_ramp=2), [10, 20], [8, 8], v0=10, mu=1, prev_q=0)
+    results += [check("ramp turbines q", r["q"], [2, 4]), check("ramp spill s", r["s"], [6, 4])]
 
     # 6. Release of 4 required in the cheap first hour: q = [4, 5] would need 9 > 6,
     #    so the release takes 4 and the $20 hour gets the remaining 2.

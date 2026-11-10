@@ -24,7 +24,7 @@ import pandas as pd
 from hydro.inputs import build_hourly
 from hydro.plant import load_plant
 from hydro.settings import FIGURES, RESULTS
-from hydro.simulate import run_rolling, water_value
+from hydro.simulate import period_metrics, run_rolling
 
 OUT = RESULTS / "toy"
 # Storm dates = day the natural (forecast) inflow peaks; from results/data_check/toy_candidates.csv.
@@ -62,7 +62,7 @@ def main():
             hourly.to_csv(out_dir / f"{case}_hourly.csv")
             log.to_csv(out_dir / f"{case}_solves.csv", index=False)
             runs[case] = hourly
-            rows.append(case_metrics(plant, df, storm, case, hourly, log, start))
+            rows.append(case_metrics(plant, df, storm, case, hourly, log))
         plot(plant, df, storm, runs)
 
     cases = pd.DataFrame(rows)
@@ -72,20 +72,10 @@ def main():
     print(summary.to_string(index=False, float_format=lambda x: f"{x:,.1f}"))
 
 
-def case_metrics(plant, df, storm, case, hourly, log, start):
-    """Metrics for one simulated case. adj_revenue = revenue + μ × (end storage − start storage)."""
-    mu = water_value(plant, df, start)
-    storage_value = mu * (hourly["v"].iloc[-1] - plant["model"]["v0"])
-    return {
-        "storm": storm, "case": case,
-        "revenue": hourly["revenue"].sum(),
-        "storage_change_value": storage_value,
-        "adj_revenue": hourly["revenue"].sum() + storage_value,
-        "spill_af": hourly["s"].sum() / 12.1,  # cfs·h -> acre-ft
-        "forced_h": int(hourly["forced"].sum()),
-        "rec_short_h": int((hourly["rec_short"] > 1).sum()),
-        "solve_ms": 1000 * log["solve_time"].mean(),
-    }
+def case_metrics(plant, df, storm, case, hourly, log):
+    """Storage-adjusted metrics for one simulated case (see hydro.simulate.period_metrics)."""
+    return {"storm": storm, "case": case, **period_metrics(plant, df, hourly),
+            "ramp_waived_days": int(log["ramp_waived"].sum()), "solve_ms": 1000 * log["solve_time"].mean()}
 
 
 def summarize(cases):
@@ -103,6 +93,7 @@ def summarize(cases):
             "loss_pct": 100 * (r["perfect"] - r["persistence"]) / r["perfect"],
             "release_cost_pct": 100 * (r["perfect_no_release"] - r["perfect"]) / r["perfect_no_release"],
             "forced_h_persistence": g.set_index("case").at["persistence", "forced_h"],
+            "ramp_waived_days": g["ramp_waived_days"].sum(),
             "spill_af": g["spill_af"].max(),
             "solve_ms": g["solve_ms"].mean(),
         })

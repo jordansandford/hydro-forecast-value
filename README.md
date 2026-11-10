@@ -38,6 +38,8 @@ Run from the repo root:
 python -m scripts.check_inputs config/wilder.yaml   # build inputs, data sense checks
 python -m scripts.check_model                       # hand-solved model sense checks
 python -m scripts.run_toy config/wilder.yaml        # toy example: storm periods, figures, summary table
+python -m scripts.run_year config/wilder.yaml       # full-year run (default 2024): annual loss, solve times
+python -m scripts.run_sensitivity config/wilder.yaml  # μ check and storage sweep on the toy storm
 ```
 
 ## Layout

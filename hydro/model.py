@@ -5,23 +5,33 @@
           v_min ≤ v_t ≤ v_max                   ∀t      (2) licensed pond range
           0 ≤ q_t ≤ q_max                       ∀t      (3) turbine capacity
           q_t + s_t ≥ min(F_min, I_t)           ∀t      (4) minimum flow (or inflow, if less)
-          |(q_t + s_t) − (q_{t-1} + s_{t-1})| ≤ F_ramp  (5) ramping of flow below the dam
+          |q_t − q_{t-1}| ≤ F_ramp              ∀t      (5) ramping of turbine flow (spill exempt)
           q_t + s_t ≥ F_rec z_d                 t ∈ T_d^rec   (6) recreational release
 
 Recreational release days z_d are fixed (calendar) for the toy, so (6) enters as a required
 flow per hour (rec_flow), constraint (7) Σ z_d ≤ N_0 is satisfied by the calendar, and the
 ψ Σ z_d objective term is a constant and omitted. The model is then an LP.
+
+The ramp limit (5) applies to turbine flow, not spill: when the pond is full and inflow rises
+faster than the turbines may ramp, the excess spills (licenses suspend ramp limits in high water).
+If the turbine flow inherited from the previous day makes the window infeasible, solve_window
+raises InfeasibleWindow; the rolling loop then applies the rule hierarchy (hydro/simulate.py).
 """
 
 import time
 
 import numpy as np
 import pyomo.environ as pyo
+from pyomo.contrib.solver.common.util import NoFeasibleSolutionError
 
 SOLVERS = {"highs": "highs", "gurobi": "gurobi_direct"}
 
 
-def solve_window(plant, lmp, inflow, v0, mu, rec_flow=None, prev_outflow=None, solver="highs"):
+class InfeasibleWindow(Exception):
+    """No schedule satisfies every constraint of the window."""
+
+
+def solve_window(plant, lmp, inflow, v0, mu, rec_flow=None, prev_q=None, solver="highs"):
     """Solve one planning window.
 
     Inputs:
@@ -31,7 +41,7 @@ def solve_window(plant, lmp, inflow, v0, mu, rec_flow=None, prev_outflow=None, s
         v0            storage at the start of the window (cfs·h above the band bottom)
         mu            value of water left at the end ($/cfs·h)
         rec_flow      required release flow per hour (cfs; 0 where none), length H
-        prev_outflow  outflow in the hour before the window (cfs), for the first ramp constraint
+        prev_q        turbine flow in the hour before the window (cfs), for the first ramp constraint
     Outputs: dict with
         q, s, v       turbine flow, spill (cfs) and end-of-hour storage (cfs·h), arrays of length H
         obj           objective value ($)
@@ -69,12 +79,12 @@ def solve_window(plant, lmp, inflow, v0, mu, rec_flow=None, prev_outflow=None, s
     # (4) Minimum flow below the dam, or inflow if less
     m.min_flow = pyo.Constraint(T, rule=lambda m, t: m.q[t] + m.s[t] >= min(p["f_min"], inflow[t]))
 
-    # (5) Ramping, both directions
-    def outflow_prev(m, t):
-        return prev_outflow if t == 0 else m.q[t - 1] + m.s[t - 1]
-    ramp_hours = [t for t in T if t > 0 or prev_outflow is not None]
-    m.ramp_up = pyo.Constraint(ramp_hours, rule=lambda m, t: m.q[t] + m.s[t] - outflow_prev(m, t) <= p["f_ramp"])
-    m.ramp_down = pyo.Constraint(ramp_hours, rule=lambda m, t: outflow_prev(m, t) - m.q[t] - m.s[t] <= p["f_ramp"])
+    # (5) Ramping of turbine flow, both directions (spill exempt)
+    def q_prev(m, t):
+        return prev_q if t == 0 else m.q[t - 1]
+    ramp_hours = [t for t in T if t > 0 or prev_q is not None]
+    m.ramp_up = pyo.Constraint(ramp_hours, rule=lambda m, t: m.q[t] - q_prev(m, t) <= p["f_ramp"])
+    m.ramp_down = pyo.Constraint(ramp_hours, rule=lambda m, t: q_prev(m, t) - m.q[t] <= p["f_ramp"])
 
     # (6) Recreational release (days fixed by the calendar)
     rec_hours = [t for t in T if rec[t] > 0]
@@ -85,9 +95,14 @@ def solve_window(plant, lmp, inflow, v0, mu, rec_flow=None, prev_outflow=None, s
 
     build_time = time.time() - t_start
     t_solve = time.time()
-    res = pyo.SolverFactory(SOLVERS[solver]).solve(m)
+    try:
+        res = pyo.SolverFactory(SOLVERS[solver]).solve(m)
+    except NoFeasibleSolutionError as e:
+        raise InfeasibleWindow("no feasible schedule for this window") from e
     solve_time = time.time() - t_solve
     status = str(res.solver.termination_condition)
+    if "infeasible" in status.lower():
+        raise InfeasibleWindow(f"window LP {status}")
     if status != "optimal":
         raise RuntimeError(f"window LP not optimal: {status}")
 

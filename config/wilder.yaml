@@ -25,7 +25,7 @@ reservoir:
 
 flows:
   min_flow_cfs: 675               # current license minimum flow (or inflow, if less), VT 401
-  ramp_cfs_per_h: 4000            # observed: p99 hourly change in outflow at West Lebanon, 2022-12 to 2026-10 (scripts/check_inputs.py)
+  ramp_cfs_per_h: 4000            # turbine flow; spill exempt. Observed: p99 hourly change in outflow at West Lebanon, 2022-12 to 2026-10 (scripts/check_inputs.py)
 
 inflow:
   # Inflow = sum of components, each a USGS gauge × scale, shifted by lag_h.

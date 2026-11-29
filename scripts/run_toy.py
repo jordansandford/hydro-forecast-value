@@ -12,13 +12,15 @@ Writes:
     results/toy/<storm>/<case>_hourly.csv, <case>_solves.csv
     results/toy/cases.csv            one row per storm and case
     results/toy/summary.csv          one row per storm: loss vs perfect, release cost
-    figures/toy_<storm>.png          price, inflow, outflow, pond level
+    figures/toy_<storm>.png          price, natural inflow, outflow, pond level (sized for a page)
 """
 
 import argparse
 
 import matplotlib.dates as mdates
 import matplotlib.pyplot as plt
+from matplotlib.lines import Line2D
+from matplotlib.patches import Patch
 import pandas as pd
 
 from hydro.inputs import build_hourly
@@ -43,7 +45,7 @@ BLUE, ORANGE, AQUA = "#2a78d6", "#eb6834", "#1baf7a"
 DARK, GRID, SHADE = "#52514e", "#8a8984", "#e6e5e1"
 COLORS = {"perfect": BLUE, "persistence": ORANGE, "nwm": AQUA}
 LABELS = {"perfect": "Perfect", "persistence": "Persistence", "nwm": "NWM"}
-LEGEND = {"frameon": False, "loc": "upper left", "bbox_to_anchor": (1.01, 1), "fontsize": 9}
+FIGSIZE = (6.5, 5.0)  # inches: full text width; vertical space is the constraint
 
 
 def main():
@@ -108,57 +110,60 @@ def summarize(cases):
 def plot(plant, df, storm, runs):
     """Price, natural inflow, outflow and pond level over the simulated period, for each forecast.
 
-    The inflow panel shows only the forecast (natural) part: known components such as upstream
-    releases are identical in every case, so subtracting them isolates the forecast error. Each
-    forecast line is the forecast used for that day's committed schedule (made at midnight).
+    Sized to print at text width (FIGSIZE, inches) with one shared legend above the panels.
+    Blue is perfect foresight throughout: in the inflow panel it is the actual inflow (= the perfect
+    forecast) and the dashed lines are the forecasts each method made at midnight for that day's
+    committed schedule. The inflow panel shows only the forecast (natural) part: known components
+    such as upstream releases are identical in every case, so subtracting them isolates the
+    forecast error.
     """
     t = runs["perfect"].index
     known = df.loc[t, [c["name"] for c in plant["inflow"]["components"] if not c["forecast"]]].sum(axis=1)
-    fig, ax = plt.subplots(4, 1, figsize=(10, 9.5), sharex=True)
+    with plt.rc_context({"font.size": 8}):
+        fig, ax = plt.subplots(4, 1, figsize=FIGSIZE, sharex=True, layout="constrained")
 
-    for a in ax:  # shade release hours
-        for h in t[runs["perfect"]["rec_flow"] > 0]:
-            a.axvspan(h, h + pd.Timedelta(hours=1), color=SHADE, lw=0)
-    release_patch = plt.Rectangle((0, 0), 1, 1, color=SHADE)
+        for a in ax:  # shade release hours
+            for h in t[runs["perfect"]["rec_flow"] > 0]:
+                a.axvspan(h, h + pd.Timedelta(hours=1), color=SHADE, lw=0)
 
-    ax[0].plot(t, runs["perfect"]["lmp_da"], color=DARK, lw=1.2, drawstyle="steps-post")
-    ax[0].set(title="Day-ahead price", ylabel="$/MWh")
-    ax[0].legend([release_patch], ["Scheduled release"], **LEGEND)
+        ax[0].plot(t, runs["perfect"]["lmp_da"], color=DARK, lw=1, drawstyle="steps-post")
+        ax[0].set_ylabel("Day-ahead\nprice ($/MWh)")
 
-    ax[1].plot(t, runs["perfect"]["inflow"] - known, color=DARK, lw=1.4, drawstyle="steps-post",
-               label="Actual\n(= perfect forecast)")
-    for f in FORECASTS[1:]:
-        ax[1].plot(t, runs[f]["inflow_fc"] - known, color=COLORS[f], lw=1.4, ls="--", drawstyle="steps-post",
-                   label=f"{LABELS[f]} forecast")
-    ax[1].set(title="Natural inflow", ylabel="cfs")
-    ax[1].legend(**LEGEND)
+        ax[1].plot(t, runs["perfect"]["inflow"] - known, color=BLUE, lw=1.3, drawstyle="steps-post")
+        for f in FORECASTS[1:]:
+            ax[1].plot(t, runs[f]["inflow_fc"] - known, color=COLORS[f], lw=1.3, ls="--", drawstyle="steps-post")
+        ax[1].set_ylabel("Natural\ninflow (cfs)")
 
-    for f in FORECASTS:
-        h = runs[f]
-        ax[2].plot(t, h["q"] + h["s"], color=COLORS[f], lw=1.1, drawstyle="steps-post", label=LABELS[f])
-    ax[2].axhline(plant["model"]["q_max"], color=GRID, lw=0.8, ls=":", label="Turbine capacity")
-    ax[2].set(title="Outflow (turbines + spill)", ylabel="cfs")
-    ax[2].legend(**LEGEND)
+        for f in FORECASTS:
+            h = runs[f]
+            ax[2].plot(t, h["q"] + h["s"], color=COLORS[f], lw=1, drawstyle="steps-post")
+        ax[2].set_ylabel("Outflow\n(cfs)")
 
-    lo, hi = plant["reservoir"]["band_ft"]
-    for f in FORECASTS:
-        h = runs[f]
-        ax[3].plot(t, h["elev_ft"], color=COLORS[f], lw=1.5, label=LABELS[f])
-        if h["forced"].any():
-            ax[3].scatter(t[h["forced"]], h["elev_ft"][h["forced"]], color=COLORS[f], s=14, zorder=3)
-    ax[3].scatter([], [], color=GRID, s=14, label="Forced deviation")
-    for i, y in enumerate((lo, hi)):
-        ax[3].axhline(y, color=GRID, lw=0.8, ls=":", label="Operating band" if i == 0 else None)
-    ax[3].set(title="Pond level", ylabel="ft")
-    ax[3].legend(**LEGEND)
+        lo, hi = plant["reservoir"]["band_ft"]
+        for y in (lo, hi):
+            ax[3].axhline(y, color=GRID, lw=0.8, ls=":")
+        for f in FORECASTS:
+            h = runs[f]
+            ax[3].plot(t, h["elev_ft"], color=COLORS[f], lw=1.3)
+            if h["forced"].any():
+                ax[3].scatter(t[h["forced"]], h["elev_ft"][h["forced"]], color=COLORS[f], s=9, zorder=3)
+        ax[3].set_ylabel("Pond\nlevel (ft)")
 
-    ax[3].xaxis.set_major_formatter(mdates.DateFormatter("%b %d"))
-    for a in ax:
-        a.grid(alpha=0.2)
-        a.spines[["top", "right"]].set_visible(False)
-    fig.tight_layout()
-    fig.savefig(FIGURES / f"toy_{storm}.png", dpi=150, bbox_inches="tight")
-    plt.close(fig)
+        ax[3].xaxis.set_major_formatter(mdates.DateFormatter("%b %-d"))
+        ax[3].set_xlim(t[0], t[-1] + pd.Timedelta(hours=1))
+        for a in ax:
+            a.grid(alpha=0.2)
+            a.spines[["top", "right"]].set_visible(False)
+        fig.align_ylabels(ax)
+
+        handles = [Line2D([], [], color=COLORS[f], lw=1.3) for f in FORECASTS] + [
+            Patch(color=SHADE), Line2D([], [], color=GRID, lw=0.8, ls=":"),
+            Line2D([], [], color=GRID, marker="o", ms=3.5, ls="")]
+        labels = ["Perfect / actual", "Persistence", "NWM", "Rec. release", "Pond band", "Forced deviation"]
+        fig.legend(handles, labels, loc="outside upper center", ncol=6, frameon=False,
+                   handlelength=1.4, handletextpad=0.5, columnspacing=1.0)
+        fig.savefig(FIGURES / f"toy_{storm}.png", dpi=300)
+        plt.close(fig)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,9 @@
+# Install with:  pip install -r requirements.txt   (Python 3.12, see .python-version)
+pandas==3.1.1
+numpy==2.5.4
+pyomo==6.10.1
+highspy==1.15.1
+h5py==3.16.0
+matplotlib==3.11.2
+requests==2.34.2
+pyyaml==6.0.3

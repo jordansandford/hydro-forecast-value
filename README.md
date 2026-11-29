@@ -8,8 +8,6 @@ then plays out against actual inflow. Comparing revenue under persistence and pe
 foresight (NWM later) measures what a better forecast is worth. The first test case is
 Wilder Dam (Connecticut River, NH/VT, ISO-NE).
 
-See [PLAN.md](PLAN.md) for the current plan and modeling decisions.
-
 ## Setup
 
 Python 3.12 (see `.python-version`).

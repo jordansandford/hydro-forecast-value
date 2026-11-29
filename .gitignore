@@ -20,3 +20,7 @@ context/
 data/
 results/
 figures/
+
+# Personal working files: local only
+PLAN.md
+CLAUDE.local.md

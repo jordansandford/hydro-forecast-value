@@ -127,9 +127,8 @@ def run_rolling(plant, inputs, start, end, forecast, window_days=7, releases=Tru
             "q": realized["q"], "s": realized["s"], "v": realized["v"],
             "forced": realized["forced"], "release_short": realized["release_short"],
         }, index=window.index[today]))
-        log.append({"day": t0.date(), "mu": mu, "obj": plan["obj"], "v0": v0, "status": plan["status"],
-                    "ramp_waived": waived, "build_time": plan["build_time"], "solve_time": plan["solve_time"],
-                    "total_time": plan["total_time"]})
+        log.append({"day": t0.date(), "mu": mu, "obj": plan["obj"], "v0": v0, "ramp_waived": waived,
+                    "solve_time": plan["solve_time"]})
 
         v0, prev_q = realized["v"][-1], realized["q"][-1]
 

@@ -77,6 +77,11 @@ def main():
     a = realize_day(tiny_plant(), [5, 5], [0, 0], [0, 0], v0=3)
     results += [check("realize empty q", a["q"], [3, 0]), check("realize empty v", a["v"], [0, 0])]
 
+    # 10. Real-time step, minimum flow: the plan releases 1 (its floor on a forecast inflow of 1),
+    #     but actual inflow is 3 and f_min 2, so the floor is min(2, 3) = 2. Pond 5 -> 6 -> 7.
+    a = realize_day(tiny_plant(f_min=2), [1, 1], [0, 0], [3, 3], v0=5)
+    results += [check("realize min flow q", a["q"], [2, 2]), check("realize min flow v", a["v"], [6, 7])]
+
     print(f"\n\t{sum(results)}/{len(results)} checks passed")
     if not all(results):
         raise SystemExit(1)

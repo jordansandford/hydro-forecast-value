@@ -23,6 +23,7 @@ from hydro.plant import CFS_H_PER_AF
 COMMIT_H = 24  # hours of each daily solve that are committed and played out
 MU_LOOKBACK_DAYS = 365
 TOL = 1e-6  # cfs·h beyond a pond limit before the real-time step deviates
+CHECK_TOL = 1e-3  # cfs or cfs·h by which a realized schedule may miss a hard rule (solver precision)
 # The columns that identify a case in a results table.
 SETTINGS = ["plant", "start", "end", "forecast", "window_days", "releases", "mu_scale", "storage_scale"]
 
@@ -48,9 +49,10 @@ def water_value(plant, inputs, t0):
 def realize_day(plant, q_plan, s_plan, inflow, v0, release_flow=None):
     """Play a committed schedule against actual inflow, hour by hour.
 
-    Follows the plan unless the pond would leave its range:
-      too full  -> raise turbine flow up to capacity, then spill the rest
-      too empty -> cut spill, then turbine flow, down to min(F_min, inflow)
+    Follows the plan unless a hard rule would be broken:
+      below min(F_min, inflow) -> raise turbine flow to it (the plan's floor used forecast inflow)
+      pond too full            -> raise turbine flow up to capacity, then spill the rest
+      pond too empty           -> cut spill, then turbine flow, down to min(F_min, inflow)
     The ramp limit is not enforced on these forced deviations.
 
     Outputs: dict of arrays q, s, v (end-of-hour storage), forced (bool) and release_short
@@ -63,6 +65,10 @@ def realize_day(plant, q_plan, s_plan, inflow, v0, release_flow=None):
     forced = np.zeros(H, bool)
     v_prev = v0
     for t in range(H):
+        floor = min(p["f_min"], inflow[t])
+        if q[t] + s[t] < floor - TOL:
+            q[t] = floor - s[t]
+            forced[t] = True
         vt = v_prev + inflow[t] - q[t] - s[t]
         if vt > p["v_max"] + TOL:
             extra = vt - p["v_max"]
@@ -72,7 +78,6 @@ def realize_day(plant, q_plan, s_plan, inflow, v0, release_flow=None):
             forced[t] = True
         elif vt < p["v_min"] - TOL:
             short = p["v_min"] - vt
-            floor = min(p["f_min"], inflow[t])
             cut = max(0.0, min(short, q[t] + s[t] - floor))
             cut_s = min(cut, s[t])
             s[t] -= cut_s
@@ -132,7 +137,28 @@ def run_rolling(plant, inputs, start, end, forecast, window_days=7, releases=Tru
     out.index.name = "t"
     out["elev_ft"] = plant["reservoir"]["band_ft"][0] + out["v"] / p["cfs_h_per_ft"]
     out["revenue"] = out["lmp_da"] * p["eta"] * out["q"]
+    assert_hard_rules(plant, out)
     return out, pd.DataFrame(log)
+
+
+def assert_hard_rules(plant, hourly):
+    """Stop the run if the realized schedule breaks water balance, the pond range, the turbine and
+    spill bounds, or minimum flow. The ramp limit is not checked: it gives way to the others."""
+    p = plant["model"]
+    outflow = hourly["q"] + hourly["s"]
+    v_before = hourly["v"].shift(1, fill_value=p["v_start"])
+    broken_by = {
+        "water balance": (hourly["v"] - (v_before + hourly["inflow"] - outflow)).abs(),
+        "pond below its range": p["v_min"] - hourly["v"],
+        "pond above its range": hourly["v"] - p["v_max"],
+        "turbine flow below zero": -hourly["q"],
+        "turbine flow above capacity": hourly["q"] - p["q_max"],
+        "spill below zero": -hourly["s"],
+        "outflow below minimum flow": np.minimum(p["f_min"], hourly["inflow"]) - outflow,
+    }
+    for rule, amount in broken_by.items():
+        if amount.max() > CHECK_TOL:
+            raise RuntimeError(f"{rule} by {amount.max():.4g} (cfs or cfs·h) at {amount.idxmax()}")
 
 
 def run_case(plant, inputs, start, end, forecast, window_days=7, releases=True, mu_scale=1.0):

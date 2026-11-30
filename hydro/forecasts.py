@@ -39,7 +39,7 @@ def inflow_forecast(plant, inputs, t0, hours, forecast):
         if name in to_forecast and forecast == "persistence":
             total += inputs.loc[t0 - pd.Timedelta(hours=PERSISTENCE_H): t0 - pd.Timedelta(hours=1), name].mean()
         elif name in to_forecast and forecast == "nwm":
-            total += inputs.attrs["scales"][name] * nwm_hourly(c["nwm_feature_id"], t0, hours)
+            total += c["scale"] * nwm_hourly(c["nwm_feature_id"], t0, hours)
         else:  # known component, or perfect foresight
             total += window[name].to_numpy()
     return total

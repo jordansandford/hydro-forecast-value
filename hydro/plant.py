@@ -33,6 +33,6 @@ def load_plant(path, storage_scale=1.0):
         "q_max": float(plant["station"]["q_max_cfs"]),
         "f_min": float(plant["flows"]["min_flow_cfs"]),
         "f_ramp": float(plant["flows"]["ramp_cfs_per_h"]),
-        "eta": float(plant["station"]["eta_mwh_per_cfs_h"]),
+        "eta": plant["station"]["capacity_mw"] / plant["station"]["q_max_cfs"],  # constant head
     }
     return plant

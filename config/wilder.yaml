@@ -15,8 +15,8 @@ price:
 
 station:
   q_max_cfs: 11700                # NH 401 Tables C-2/C-3: max station generating capacity (actual)
-  capacity_mw: 35.6               # AW 2024
-  eta_mwh_per_cfs_h: 0.00304      # = 35.6 MW / 11,700 cfs. Not checked against EIA-923; scales revenue only.
+  capacity_mw: 35.6               # AW 2024. Energy per unit of water is capacity_mw / q_max_cfs
+                                  # (not checked against EIA-923; scales revenue only)
 
 reservoir:
   band_ft: [382.0, 384.5]         # current practice, VT 401 ¶73-75 (authorized 380.0-385.0)
@@ -29,7 +29,6 @@ flows:
 inflow:
   # Inflow = sum of components, each a USGS gauge × scale, shifted by lag_h.
   # forecast: true -> forecast (persistence / NWM / perfect); false -> treated as known.
-  # At most one component may use scale: auto (fitted so long-run volume matches the validation outflow).
   components:
     - name: regulated             # CT at Wells River: below Fifteen Mile Falls (same owner)
       site: "01138500"
@@ -39,7 +38,8 @@ inflow:
     - name: natural               # White River at West Hartford: unregulated proxy for the
       site: "01144000"            # ~731 mi² ungauged local area
       lag_h: 0
-      scale: auto
+      scale: 1.1525               # fitted so mean inflow = mean observed outflow over 2022-12-01 to
+                                  # 2026-10-31 (scripts/check_inputs.py)
       forecast: true
       nwm_feature_id: 6084505     # NWM reach at USGS 01144000 (NWPS gauge WEHV1 crosswalk; NWM nudges this reach)
   validation:

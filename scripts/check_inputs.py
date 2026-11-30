@@ -1,7 +1,7 @@
 """Build the hourly input table and run sense checks on the inflow decomposition.
 
-Also the source of two config values: the natural scale k (printed with the scales) and the ramp
-limit (p99 hourly change in observed outflow), each for the period given by --start and --end.
+Also the source of two config values: the scale k of the forecast inflow component and the ramp
+limit (p99 hourly change in observed outflow), each fitted on the period given by --start and --end.
 """
 
 import argparse
@@ -36,6 +36,9 @@ def main():
     forecast_cols = forecast_columns(plant)
     inputs["forecastable"] = inputs[forecast_cols].sum(axis=1)
     summarize(inputs, forecast_cols)
+    for c in plant["inflow"]["components"]:
+        if c["forecast"]:
+            print(f"\tscale of {c['name']}: fitted {fitted_scale(inputs, plant, c['name']):.4f}, config {c['scale']}")
 
     for c in plant["inflow"]["components"]:
         if c["lag_h"] > 0:
@@ -66,12 +69,21 @@ def summarize(inputs, forecast_cols):
     print("\tmissing (% of hours): " + ", ".join(f"{c} {inputs[c].isna().mean():.1%}"
                                              for c in inputs.columns if c not in ("approved", "forecastable")))
     print(f"\tapproved hours: {inputs['approved'].mean():.1%}")
-    print("\tscales: " + ", ".join(f"{n} {s:.3f}" for n, s in inputs.attrs["scales"].items()))
     ok = inputs["inflow"].notna()
     share = inputs.loc[ok, "forecastable"].mean() / inputs.loc[ok, "inflow"].mean()
     summer = ok & inputs.index.month.isin(SEASON)
     share_s = inputs.loc[summer, "forecastable"].mean() / inputs.loc[summer, "inflow"].mean()
     print(f"\tforecast share of inflow ({'+'.join(forecast_cols)}): all {share:.1%}, Jun-Oct {share_s:.1%}")
+
+
+def fitted_scale(inputs, plant, name):
+    """Scale of one inflow component that makes mean inflow equal mean observed outflow, with the
+    other components as configured, over the hours where every series is present."""
+    scale = next(c["scale"] for c in plant["inflow"]["components"] if c["name"] == name)
+    others = [c["name"] for c in plant["inflow"]["components"] if c["name"] != name]
+    ok = inputs[[name, *others, "outflow_obs"]].notna().all(axis=1)
+    unexplained = inputs.loc[ok, "outflow_obs"] - inputs.loc[ok, others].sum(axis=1)
+    return scale * unexplained.mean() / inputs.loc[ok, name].mean()
 
 
 def report_balance(daily, plant):

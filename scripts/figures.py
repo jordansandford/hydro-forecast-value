@@ -14,7 +14,7 @@ import pandas as pd
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 
-from hydro.inputs import build_hourly, forecast_columns
+from hydro.inputs import build_inputs, forecast_columns
 from hydro.plant import load_plant
 from hydro.settings import RECORD_END, RECORD_START, RESULTS
 from hydro.simulate import SETTINGS, daily_adjusted_revenue
@@ -41,7 +41,7 @@ def main():
         raise SystemExit("the last run has no perfect-foresight case to compare against")
 
     plant = load_plant(args.config, table["storage_scale"].iloc[0])
-    inputs = build_hourly(plant, RECORD_START, RECORD_END)
+    inputs = build_inputs(plant, RECORD_START, RECORD_END)
     path = RESULTS / f"scratch_{args.figure}.png"
     FIGURES[args.figure](plant, inputs, runs, path)
     print(f"\twrote {path.relative_to(RESULTS.parent)}")
@@ -60,7 +60,7 @@ def plot_hourly(plant, inputs, runs, path):
         fig, ax = plt.subplots(4, 1, figsize=PAGE_WIDTH, sharex=True, layout="constrained")
 
         for a in ax:
-            for h in t[perfect["rec_flow"] > 0]:
+            for h in t[perfect["release_flow"] > 0]:
                 a.axvspan(h, h + pd.Timedelta(hours=1), color=SHADE, lw=0)
 
         ax[0].plot(t, perfect["lmp_da"], color=DARK, lw=1, drawstyle="steps-post")

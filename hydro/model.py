@@ -9,7 +9,7 @@
           q_t + s_t ≥ F_rec z_d                 t ∈ T_d^rec   (6) recreational release
 
 Recreational release days z_d are fixed (calendar) for the toy, so (6) enters as a required
-flow per hour (rec_flow), constraint (7) Σ z_d ≤ N_0 is satisfied by the calendar, and the
+flow per hour (release_flow), constraint (7) Σ z_d ≤ N_0 is satisfied by the calendar, and the
 ψ Σ z_d objective term is a constant and omitted. The model is then an LP.
 
 The ramp limit (5) applies to turbine flow, not spill: when the pond is full and inflow rises
@@ -31,7 +31,7 @@ class InfeasibleWindow(Exception):
     """No schedule satisfies every constraint of the window."""
 
 
-def solve_window(plant, lmp, inflow, v0, mu, rec_flow=None, prev_q=None, solver="highs"):
+def solve_window(plant, lmp, inflow, v0, mu, release_flow=None, prev_q=None, solver="highs"):
     """Solve one planning window.
 
     Inputs:
@@ -40,19 +40,19 @@ def solve_window(plant, lmp, inflow, v0, mu, rec_flow=None, prev_q=None, solver=
         inflow        forecast inflow per hour (cfs), length H
         v0            storage at the start of the window (cfs·h above the band bottom)
         mu            value of water left at the end ($/cfs·h)
-        rec_flow      required release flow per hour (cfs; 0 where none), length H
+        release_flow  required release flow per hour (cfs; 0 where none), length H
         prev_q        turbine flow in the hour before the window (cfs), for the first ramp constraint
     Outputs: dict with
         q, s, v       turbine flow, spill (cfs) and end-of-hour storage (cfs·h), arrays of length H
         obj           objective value ($)
-        water_value   dual of the water balance per hour ($/cfs·h)
+        balance_dual  dual of the water balance per hour ($/cfs·h)
         status, build_time, solve_time, total_time (s)
     """
     t_start = time.time()
     p = plant["model"]
     lmp, inflow = np.asarray(lmp, float), np.asarray(inflow, float)
     H = len(lmp)
-    rec = np.zeros(H) if rec_flow is None else np.asarray(rec_flow, float)
+    release = np.zeros(H) if release_flow is None else np.asarray(release_flow, float)
     T = range(H)
 
     m = pyo.ConcreteModel()
@@ -87,8 +87,8 @@ def solve_window(plant, lmp, inflow, v0, mu, rec_flow=None, prev_q=None, solver=
     m.ramp_down = pyo.Constraint(ramp_hours, rule=lambda m, t: q_prev(m, t) - m.q[t] <= p["f_ramp"])
 
     # (6) Recreational release (days fixed by the calendar)
-    rec_hours = [t for t in T if rec[t] > 0]
-    m.release = pyo.Constraint(rec_hours, rule=lambda m, t: m.q[t] + m.s[t] >= rec[t])
+    release_hours = [t for t in T if release[t] > 0]
+    m.release = pyo.Constraint(release_hours, rule=lambda m, t: m.q[t] + m.s[t] >= release[t])
 
     # Objective: energy revenue + value of water left at the end of the window
     m.obj = pyo.Objective(expr=sum(lmp[t] * p["eta"] * m.q[t] for t in T) + mu * m.v[H - 1], sense=pyo.maximize)
@@ -111,7 +111,7 @@ def solve_window(plant, lmp, inflow, v0, mu, rec_flow=None, prev_q=None, solver=
         "s": np.array([pyo.value(m.s[t]) for t in T]),
         "v": np.array([pyo.value(m.v[t]) for t in T]),
         "obj": pyo.value(m.obj),
-        "water_value": np.array([m.dual.get(m.balance[t], np.nan) for t in T]),
+        "balance_dual": np.array([m.dual.get(m.balance[t], np.nan) for t in T]),
         "status": status,
         "build_time": build_time,
         "solve_time": solve_time,

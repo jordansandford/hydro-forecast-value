@@ -62,7 +62,7 @@ config/<plant>.yaml   plant parameters with sources (one file per plant)
 hydro/                library code
   plant.py            load a plant config and derive model units
   sources/            data downloads (usgs.py, isone.py, nwm.py)
-  inputs.py           build a plant's hourly inputs; inflow decomposition checks
+  inputs.py           build a plant's hourly inputs
   forecasts.py        perfect, persistence and NWM inflow forecasts
   model.py            one planning window LP
   simulate.py         rolling-horizon operation and real-time step

@@ -59,7 +59,7 @@ def main():
 
     # 6. Release of 4 required in the cheap first hour: q = [4, 5] would need 9 > 6,
     #    so the release takes 4 and the $20 hour gets the remaining 2.
-    r = solve_window(tiny_plant(), [10, 20], [0, 0], v0=6, mu=0, rec_flow=[4, 0])
+    r = solve_window(tiny_plant(), [10, 20], [0, 0], v0=6, mu=0, release_flow=[4, 0])
     results += [check("release q", r["q"], [4, 2])]
 
     # 7. Water balance holds in every hour of a solve.

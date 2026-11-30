@@ -1,10 +1,7 @@
-"""Build the hourly input table and run the sense checks on the inflow decomposition (PLAN.md §3).
-Raw data is downloaded automatically if it is not stored locally.
+"""Build the hourly input table and run sense checks on the inflow decomposition.
 
-Usage (from the repo root):
-    python -m scripts.check_inputs config/wilder.yaml [--start 2022-12-01] [--end 2026-10-31]
-
-Writes results/data_check*.
+Also the source of two config values: the natural scale k (printed with the scales) and the ramp
+limit (p99 hourly change in observed outflow), each for the period given by --start and --end.
 """
 
 import argparse
@@ -12,70 +9,69 @@ import argparse
 import matplotlib.pyplot as plt
 import pandas as pd
 
-from hydro.settings import RESULTS
+from hydro.inputs import build_inputs, forecast_columns, load_gauge
 from hydro.plant import load_plant
-from hydro.inputs import build_hourly, check_balance, forecast_columns, lag_scan, load_gauge, save_hourly
+from hydro.settings import RECORD_END, RECORD_START, RESULTS
 
 BLUE, ORANGE, GRAY = "#2a78d6", "#eb6834", "#8a8984"
 
 SEASON = range(6, 11)                 # Jun-Oct, for the summer forecast-share statistic
 
-# Toy-period screen (PLAN.md §1): storms in the forecast part of inflow
+# Storm screen: candidate storm weeks in the forecast part of inflow
 STORM_MONTHS = range(5, 12)           # May-Nov (avoids ice and most snowmelt)
 PRE_D, PERIOD_D, WINDOW_D = 1, 7, 7   # period starts PRE_D days before the storm peak
 SPACING_D = 10                        # keep candidates at least this many days apart
 
 
 def main():
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("config")
-    ap.add_argument("--start", default="2022-12-01")
-    ap.add_argument("--end", default="2026-10-31")
+    ap.add_argument("--start", default=RECORD_START)
+    ap.add_argument("--end", default=RECORD_END)
     args = ap.parse_args()
     plant = load_plant(args.config)
     RESULTS.mkdir(exist_ok=True)
 
-    df = build_hourly(plant, args.start, args.end)
-    print(f"\twrote {save_hourly(df, plant).relative_to(RESULTS.parent)}")
-    fc = forecast_columns(plant)
-    df["forecastable"] = df[fc].sum(axis=1)
-    summarize(df, fc)
+    inputs = build_inputs(plant, args.start, args.end)
+    forecast_cols = forecast_columns(plant)
+    inputs["forecastable"] = inputs[forecast_cols].sum(axis=1)
+    summarize(inputs, forecast_cols)
 
     for c in plant["inflow"]["components"]:
         if c["lag_h"] > 0:
-            scan = lag_scan(load_gauge(c["site"], args.start, args.end)["cfs"], df["outflow_obs"])
+            scan = lag_scan(load_gauge(c["site"], args.start, args.end)["cfs"], inputs["outflow_obs"])
             scan.to_csv(RESULTS / f"data_check_lag_scan_{c['site']}.csv", index_label="lag_h")
             print(f"\tlag scan {c['name']}: best {scan.idxmax()} h (corr {scan.max():.2f}); "
                   f"configured {c['lag_h']} h (corr {scan[c['lag_h']]:.2f})")
 
-    daily = check_balance(df, plant)
+    daily = check_balance(inputs, plant)
     daily.to_csv(RESULTS / "data_check_daily_balance.csv")
     report_balance(daily, plant)
 
-    ramp = df["outflow_obs"].diff().abs()  # source for the config's ramp limit
+    ramp = inputs["outflow_obs"].diff().abs()
     print(f"\tobserved hourly change in outflow (cfs/h): p95 {ramp.quantile(0.95):,.0f}, "
           f"p99 {ramp.quantile(0.99):,.0f}, max {ramp.max():,.0f}; config ramp {plant['model']['f_ramp']:,.0f}")
 
-    cands = toy_candidates(df, plant)
-    cands.to_csv(RESULTS / "data_check_toy_candidates.csv", index=False)
-    print("\ttoy candidates (top 12, by rise in the forecast part of inflow):")
-    print(cands.head(12).to_string(index=False, float_format=lambda x: f"{x:,.1f}"))
+    candidates = storm_candidates(inputs, plant)
+    candidates.to_csv(RESULTS / "data_check_storm_candidates.csv", index=False)
+    print("\tstorm candidates (top 12, by rise in the forecast part of inflow):")
+    print(candidates.head(12).to_string(index=False, float_format=lambda x: f"{x:,.1f}"))
 
     plot(daily, plant)
     print("\twrote results/data_check.png")
 
 
-def summarize(df, fc):
-    print(f"\tperiod {df.index.min()} -> {df.index.max()} ({len(df):,} h)")
-    print("\tmissing (% of hours): " + ", ".join(f"{c} {df[c].isna().mean():.1%}"
-                                             for c in df.columns if c not in ("approved", "forecastable")))
-    print(f"\tapproved hours: {df['approved'].mean():.1%}")
-    print("\tscales: " + ", ".join(f"{n} {s:.3f}" for n, s in df.attrs["scales"].items()))
-    ok = df["inflow"].notna()
-    share = df.loc[ok, "forecastable"].mean() / df.loc[ok, "inflow"].mean()
-    summer = ok & df.index.month.isin(SEASON)
-    share_s = df.loc[summer, "forecastable"].mean() / df.loc[summer, "inflow"].mean()
-    print(f"\tforecast share of inflow ({'+'.join(fc)}): all {share:.1%}, Jun-Oct {share_s:.1%}")
+def summarize(inputs, forecast_cols):
+    print(f"\tperiod {inputs.index.min()} -> {inputs.index.max()} ({len(inputs):,} h)")
+    print("\tmissing (% of hours): " + ", ".join(f"{c} {inputs[c].isna().mean():.1%}"
+                                             for c in inputs.columns if c not in ("approved", "forecastable")))
+    print(f"\tapproved hours: {inputs['approved'].mean():.1%}")
+    print("\tscales: " + ", ".join(f"{n} {s:.3f}" for n, s in inputs.attrs["scales"].items()))
+    ok = inputs["inflow"].notna()
+    share = inputs.loc[ok, "forecastable"].mean() / inputs.loc[ok, "inflow"].mean()
+    summer = ok & inputs.index.month.isin(SEASON)
+    share_s = inputs.loc[summer, "forecastable"].mean() / inputs.loc[summer, "inflow"].mean()
+    print(f"\tforecast share of inflow ({'+'.join(forecast_cols)}): all {share:.1%}, Jun-Oct {share_s:.1%}")
 
 
 def report_balance(daily, plant):
@@ -88,7 +84,7 @@ def report_balance(daily, plant):
     print("\tmonthly mean residual (cfs): " + ", ".join(f"{i}:{v:,.0f}" for i, v in m.items()))
 
 
-def toy_candidates(df, plant):
+def storm_candidates(inputs, plant):
     """Rank storms by the absolute rise in the forecast part of inflow, with clean data.
 
     For each candidate peak day: rise = daily max of the forecast part − its lowest daily mean
@@ -97,16 +93,16 @@ def toy_candidates(df, plant):
     hours_over_cap counts hours with total inflow above turbine capacity (the plant then runs
     flat out under any forecast, so those hours carry little forecast value).
     """
-    fc = df["forecastable"]
-    peak = fc.resample("D").max()
-    base = fc.resample("D").mean().shift(1).rolling(3).min()
+    forecastable = inputs["forecastable"]
+    peak = forecastable.resample("D").max()
+    base = forecastable.resample("D").mean().shift(1).rolling(3).min()
     rows = []
     for day in peak.index:
         if day.month not in STORM_MONTHS or pd.isna(base[day]):
             continue
         start = day - pd.Timedelta(days=PRE_D)
-        per = df.loc[start: start + pd.Timedelta(days=PERIOD_D, hours=-1)]
-        span = df.loc[start: start + pd.Timedelta(days=PERIOD_D + WINDOW_D, hours=-1)]
+        per = inputs.loc[start: start + pd.Timedelta(days=PERIOD_D, hours=-1)]
+        span = inputs.loc[start: start + pd.Timedelta(days=PERIOD_D + WINDOW_D, hours=-1)]
         if len(span) < 24 * (PERIOD_D + WINDOW_D) or span[["lmp_da", "inflow"]].isna().any().any() \
                 or not span["approved"].all():
             continue
@@ -114,9 +110,9 @@ def toy_candidates(df, plant):
                      "peak_inflow": per["inflow"].max(),
                      "hours_over_cap": int((per["inflow"] > plant["model"]["q_max"]).sum()),
                      "lmp_mean": per["lmp_da"].mean(), "lmp_max": per["lmp_da"].max()})
-    c = pd.DataFrame(rows).sort_values("rise", ascending=False)
+    ranked = pd.DataFrame(rows).sort_values("rise", ascending=False)
     keep, taken = [], []  # drop candidates overlapping a bigger one
-    for _, row in c.iterrows():
+    for _, row in ranked.iterrows():
         d = pd.Timestamp(row["storm"])
         if all(abs((d - t).days) >= SPACING_D for t in taken):
             keep.append(row)
@@ -154,6 +150,39 @@ def plot(daily, plant):
         a.spines[["top", "right"]].set_visible(False)
     fig.tight_layout()
     fig.savefig(RESULTS / "data_check.png", dpi=150)
+
+
+
+def check_balance(inputs, plant):
+    """Daily water balance of the inflow decomposition against observed outflow.
+
+    If the inflow is right, daily mean (inflow − outflow) is the pond's storage change
+    divided by 24 h. It should be small and fit within the storage band.
+
+    Outputs: DataFrame per complete day with inflow, outflow_obs, resid (cfs, daily mean),
+             within_band (|resid| × 24 h ≤ band volume), and approved (all hours approved).
+    """
+    cols = inputs[["inflow", "outflow_obs"]]
+    complete = cols.notna().all(axis=1).resample("D").sum() == 24
+    daily = cols.resample("D").mean()[complete]
+    daily["resid"] = daily["inflow"] - daily["outflow_obs"]
+    daily["within_band"] = daily["resid"].abs() * 24 <= plant["model"]["v_max"]
+    daily["approved"] = inputs["approved"].resample("D").min().astype(bool)[complete]
+    return daily
+
+
+def lag_scan(gauge_cfs, outflow, lags=range(0, 25)):
+    """Correlation between the hourly fluctuations of an upstream gauge (shifted by each lag)
+    and of the outflow. Fluctuation = value minus its centred 24-h mean, which removes the
+    seasonal level so the peak picks up the travel time of daily release cycles.
+
+    Outputs: Series of correlation by lag (hours).
+    """
+    def wiggle(s):
+        return s - s.rolling(24, center=True, min_periods=18).mean()
+
+    g, o = wiggle(gauge_cfs), wiggle(outflow)
+    return pd.Series({lag: g.shift(lag).corr(o) for lag in lags}, name="corr")
 
 
 if __name__ == "__main__":

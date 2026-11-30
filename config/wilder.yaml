@@ -1,5 +1,5 @@
 # Wilder Dam (Connecticut River, NH/VT). Great River Hydro, FERC P-1892, ISO-NE.
-# Only sourced values, in source units. hydro/config.py derives model units (cfs·h, MWh/cfs·h).
+# Only sourced values, in source units. hydro/plant.py derives model units (cfs·h, MWh/cfs·h).
 # Sources:
 #   NH 401  = NH DES Water Quality Certification 2025-FERC-003 (filed 2025-04-21)
 #   VT 401  = VT ANR 401 Certification (filed 2025-04-17)
@@ -13,15 +13,14 @@ price:
   iso: isone
   node_id: 620                    # UN.WILDER 13.8WILD (name contains two spaces; filter by ID)
 
-plant:
+station:
   q_max_cfs: 11700                # NH 401 Tables C-2/C-3: max station generating capacity (actual)
   capacity_mw: 35.6               # AW 2024
-  eta_mwh_per_cfs_h: 0.00304      # = 35.6 MW / 11,700 cfs. TODO: check vs EIA-923. Scales revenue only.
+  eta_mwh_per_cfs_h: 0.00304      # = 35.6 MW / 11,700 cfs. Not checked against EIA-923; scales revenue only.
 
 reservoir:
   band_ft: [382.0, 384.5]         # current practice, VT 401 ¶73-75 (authorized 380.0-385.0)
   storage_af_per_ft: 2670         # FEIS Table 3.3.2-8: 13,350 AF usable over 5 ft
-  v0: midpoint                    # initial pond level ("midpoint" or a level in ft), the same for every case
 
 flows:
   min_flow_cfs: 675               # current license minimum flow (or inflow, if less), VT 401
@@ -47,13 +46,9 @@ inflow:
     # Observed outflow = Σ scale × gauge. Wilder: West Lebanon − 1.039 × White (White joins below Wilder)
     outflow:
       - {site: "01144500", scale: 1.0}      # CT at West Lebanon
-      - {site: "01144000", scale: -1.039}   # White River gauge -> mouth drainage-area ratio (spike). TODO: verify
-
-water_value:
-  method: trailing_mean_da        # μ = η × mean day-ahead LMP over the prior lookback_days
-  lookback_days: 365
+      - {site: "01144000", scale: -1.039}   # White River gauge -> mouth drainage-area ratio. Unverified
 
 recreation:
-  flow_cfs: 5000                  # VT 401 Table 28 (Study 31): surfable ~4,700-6,700 cfs; measured at the dam for the toy
+  flow_cfs: 5000                  # VT 401 Table 28 (Study 31): surfable ~4,700-6,700 cfs; taken at the dam
   hours: [10, 14]                 # release window, hour-beginning EST, [start, end)
   calendar: [saturday]            # fixed release days

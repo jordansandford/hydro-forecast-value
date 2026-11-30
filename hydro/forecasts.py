@@ -19,32 +19,27 @@ from hydro.inputs import forecast_columns
 from hydro.settings import EST
 from hydro.sources import nwm
 
-METHODS = ("perfect", "persistence", "nwm")
+FORECASTS = ("perfect", "persistence", "nwm")
 PERSISTENCE_H = 24  # persistence averages this many hours before the forecast is made
 CFS_PER_CMS = 35.3147
 
 
-def inflow_forecast(plant, df, t0, hours, method):
-    """Total inflow forecast (cfs) for the `hours` hours starting at t0, made with data through t0 − 1 h.
-
-    Inputs: df from hydro.inputs.build_hourly (its attrs["scales"] give each component's scale);
-            t0 a timestamp on its index
-    Outputs: array of length `hours`
-    """
-    if method not in METHODS:
-        raise ValueError(f"unknown forecast method {method!r}; use one of {METHODS}")
-    window = df.loc[t0: t0 + pd.Timedelta(hours=hours - 1)]
+def inflow_forecast(plant, inputs, t0, hours, forecast):
+    """Total inflow forecast (cfs) for the `hours` hours starting at t0, made with data through t0 − 1 h."""
+    if forecast not in FORECASTS:
+        raise ValueError(f"unknown forecast {forecast!r}; use one of {FORECASTS}")
+    window = inputs.loc[t0: t0 + pd.Timedelta(hours=hours - 1)]
     if len(window) != hours:
         raise ValueError(f"not enough data for a {hours}-h window starting {t0}")
 
-    fc_cols = forecast_columns(plant)
+    to_forecast = forecast_columns(plant)
     total = np.zeros(hours)
     for c in plant["inflow"]["components"]:
         name = c["name"]
-        if name in fc_cols and method == "persistence":
-            total += df.loc[t0 - pd.Timedelta(hours=PERSISTENCE_H): t0 - pd.Timedelta(hours=1), name].mean()
-        elif name in fc_cols and method == "nwm":
-            total += df.attrs["scales"][name] * nwm_hourly(c["nwm_feature_id"], t0, hours)
+        if name in to_forecast and forecast == "persistence":
+            total += inputs.loc[t0 - pd.Timedelta(hours=PERSISTENCE_H): t0 - pd.Timedelta(hours=1), name].mean()
+        elif name in to_forecast and forecast == "nwm":
+            total += inputs.attrs["scales"][name] * nwm_hourly(c["nwm_feature_id"], t0, hours)
         else:  # known component, or perfect foresight
             total += window[name].to_numpy()
     return total

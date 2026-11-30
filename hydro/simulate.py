@@ -1,4 +1,4 @@
-"""Rolling-window operation (PLAN.md §4).
+"""Rolling-window operation.
 
 Each day at midnight: forecast inflow for the window, solve the window LP, commit day 1's
 hourly schedule, play it against actual inflow (deviating only to stay within the pond
@@ -18,34 +18,34 @@ import pandas as pd
 
 from hydro.forecasts import inflow_forecast
 from hydro.model import InfeasibleWindow, solve_window
+from hydro.plant import CFS_H_PER_AF
 
-TOL = 1e-6
+COMMIT_H = 24  # hours of each daily solve that are committed and played out
+MU_LOOKBACK_DAYS = 365
+TOL = 1e-6  # cfs·h beyond a pond limit before the real-time step deviates
 # The columns that identify a case in a results table.
 SETTINGS = ["plant", "start", "end", "forecast", "window_days", "releases", "mu_scale", "storage_scale"]
 
 
 def release_schedule(plant, index):
     """Required recreational release flow per hour (cfs; 0 where none) from the plant's fixed calendar."""
-    rec = plant.get("recreation")
+    recreation = plant.get("recreation")
     flow = pd.Series(0.0, index=index)
-    if not rec:
+    if not recreation:
         return flow
-    start_h, end_h = rec["hours"]
-    on = index.day_name().str.lower().isin(rec["calendar"]) & (index.hour >= start_h) & (index.hour < end_h)
-    flow[on] = rec["flow_cfs"]
+    start_h, end_h = recreation["hours"]
+    on = index.day_name().str.lower().isin(recreation["calendar"]) & (index.hour >= start_h) & (index.hour < end_h)
+    flow[on] = recreation["flow_cfs"]
     return flow
 
 
-def water_value(plant, df, t0):
-    """μ ($/cfs·h) = η × mean day-ahead LMP over the lookback days before t0 (past prices only)."""
-    cfg = plant["water_value"]
-    if cfg["method"] != "trailing_mean_da":
-        raise ValueError(f"unknown water value method {cfg['method']!r}")
-    past = df.loc[t0 - pd.Timedelta(days=cfg["lookback_days"]): t0 - pd.Timedelta(hours=1), "lmp_da"]
+def water_value(plant, inputs, t0):
+    """μ ($/cfs·h): η × mean day-ahead LMP over the year before t0 (past prices only)."""
+    past = inputs.loc[t0 - pd.Timedelta(days=MU_LOOKBACK_DAYS): t0 - pd.Timedelta(hours=1), "lmp_da"]
     return plant["model"]["eta"] * past.mean()
 
 
-def realize_day(plant, q_plan, s_plan, inflow, v0, rec_flow=None):
+def realize_day(plant, q_plan, s_plan, inflow, v0, release_flow=None):
     """Play a committed schedule against actual inflow, hour by hour.
 
     Follows the plan unless the pond would leave its range:
@@ -53,12 +53,12 @@ def realize_day(plant, q_plan, s_plan, inflow, v0, rec_flow=None):
       too empty -> cut spill, then turbine flow, down to min(F_min, inflow)
     The ramp limit is not enforced on these forced deviations.
 
-    Outputs: dict of arrays q, s, v (end-of-hour storage), forced (bool), rec_short (cfs below the
-             required release, after deviations)
+    Outputs: dict of arrays q, s, v (end-of-hour storage), forced (bool) and release_short
+             (cfs below the required release, after deviations)
     """
     p = plant["model"]
     H = len(inflow)
-    rec = np.zeros(H) if rec_flow is None else np.asarray(rec_flow, float)
+    release = np.zeros(H) if release_flow is None else np.asarray(release_flow, float)
     q, s, v = np.array(q_plan, float), np.array(s_plan, float), np.zeros(H)
     forced = np.zeros(H, bool)
     v_prev = v0
@@ -80,55 +80,53 @@ def realize_day(plant, q_plan, s_plan, inflow, v0, rec_flow=None):
             forced[t] = True
         v[t] = v_prev + inflow[t] - q[t] - s[t]
         v_prev = v[t]
-    rec_short = np.maximum(rec - (q + s), 0)
-    return {"q": q, "s": s, "v": v, "forced": forced, "rec_short": rec_short}
+    release_short = np.maximum(release - (q + s), 0)
+    return {"q": q, "s": s, "v": v, "forced": forced, "release_short": release_short}
 
 
-def run_rolling(plant, df, start, end, method, window_days=7, releases=True, mu_scale=1.0, solver="highs"):
+def run_rolling(plant, inputs, start, end, forecast, window_days=7, releases=True, mu_scale=1.0, solver="highs"):
     """Simulate daily rolling operation from `start` to `end` (inclusive days).
 
-    df must extend window_days beyond `end` (for the look-ahead) and contain the lookback
-    period for the water value before `start`. mu_scale multiplies the water value μ
-    (sensitivity checks only).
+    inputs must extend window_days beyond `end` (for the look-ahead) and a year before `start`
+    (for the water value). mu_scale multiplies μ in the solves only.
 
-    Outputs: (hourly DataFrame, solve log DataFrame)
-        hourly: lmp_da, inflow (actual), inflow_fc (forecast used), rec_flow, q_plan, s_plan,
-                q, s, v, elev_ft, forced, rec_short, revenue ($)
-        log:    one row per daily solve: day, mu, obj, v0, status, ramp_waived, build/solve/total time
+    Outputs: (hourly table of the committed and realized schedule, log with one row per daily solve)
     """
     p = plant["model"]
     H = 24 * window_days
-    rec_all = release_schedule(plant, df.index) if releases else pd.Series(0.0, index=df.index)
-    v0, prev_q = p["v0"], None
+    release_all = release_schedule(plant, inputs.index) if releases else pd.Series(0.0, index=inputs.index)
+    v0, prev_q = p["v_start"], None
+    today = slice(0, COMMIT_H)
     hourly, log = [], []
 
     for day in pd.date_range(start, end, freq="D"):
         t0 = day.normalize()
-        win = df.loc[t0: t0 + pd.Timedelta(hours=H - 1)]
-        if len(win) != H or win[["lmp_da", "inflow"]].isna().any().any():
+        window = inputs.loc[t0: t0 + pd.Timedelta(hours=H - 1)]
+        if len(window) != H or window[["lmp_da", "inflow"]].isna().any().any():
             raise ValueError(f"incomplete data for the window starting {t0.date()}")
-        fc = inflow_forecast(plant, df, t0, H, method)
-        rec = rec_all.loc[win.index].to_numpy()
-        mu = mu_scale * water_value(plant, df, t0)
+        inflow_fc = inflow_forecast(plant, inputs, t0, H, forecast)
+        release_flow = release_all.loc[window.index].to_numpy()
+        mu = mu_scale * water_value(plant, inputs, t0)
 
         try:
-            sol, waived = solve_window(plant, win["lmp_da"], fc, v0, mu, rec, prev_q, solver), False
+            plan, waived = solve_window(plant, window["lmp_da"], inflow_fc, v0, mu, release_flow, prev_q, solver), False
         except InfeasibleWindow:  # rule hierarchy: waive the ramp link to the previous day
-            sol, waived = solve_window(plant, win["lmp_da"], fc, v0, mu, rec, None, solver), True
+            plan, waived = solve_window(plant, window["lmp_da"], inflow_fc, v0, mu, release_flow, None, solver), True
 
-        day_idx = win.index[:24]
-        act = realize_day(plant, sol["q"][:24], sol["s"][:24], win["inflow"].to_numpy()[:24], v0, rec[:24])
+        inflow = window["inflow"].to_numpy()[today]
+        realized = realize_day(plant, plan["q"][today], plan["s"][today], inflow, v0, release_flow[today])
         hourly.append(pd.DataFrame({
-            "lmp_da": win["lmp_da"].to_numpy()[:24], "inflow": win["inflow"].to_numpy()[:24],
-            "inflow_fc": fc[:24], "rec_flow": rec[:24], "q_plan": sol["q"][:24], "s_plan": sol["s"][:24],
-            "q": act["q"], "s": act["s"], "v": act["v"], "forced": act["forced"], "rec_short": act["rec_short"],
-        }, index=day_idx))
-        log.append({"day": t0.date(), "mu": mu, "obj": sol["obj"], "v0": v0, "status": sol["status"],
-                    "ramp_waived": waived,
-                    "build_time": sol["build_time"], "solve_time": sol["solve_time"], "total_time": sol["total_time"]})
+            "lmp_da": window["lmp_da"].to_numpy()[today], "inflow": inflow,
+            "inflow_fc": inflow_fc[today], "release_flow": release_flow[today],
+            "q_plan": plan["q"][today], "s_plan": plan["s"][today],
+            "q": realized["q"], "s": realized["s"], "v": realized["v"],
+            "forced": realized["forced"], "release_short": realized["release_short"],
+        }, index=window.index[today]))
+        log.append({"day": t0.date(), "mu": mu, "obj": plan["obj"], "v0": v0, "status": plan["status"],
+                    "ramp_waived": waived, "build_time": plan["build_time"], "solve_time": plan["solve_time"],
+                    "total_time": plan["total_time"]})
 
-        v0 = act["v"][-1]
-        prev_q = act["q"][-1]
+        v0, prev_q = realized["v"][-1], realized["q"][-1]
 
     out = pd.concat(hourly)
     out.index.name = "t"
@@ -173,35 +171,32 @@ def loss_vs_perfect(table):
     return out.drop(columns="perfect")
 
 
-def period_metrics(plant, df, hourly, v0=None):
+def period_metrics(plant, inputs, hourly):
     """Totals for a simulated period, with revenue adjusted for the change in stored water.
 
     adj_revenue = revenue + μ × (end storage − start storage), with μ the water value at the
     start of the period, so cases that end with more or less water are compared fairly.
-    v0 is the storage at the start (default: the plant's initial storage).
     """
-    v0 = plant["model"]["v0"] if v0 is None else v0
-    mu = water_value(plant, df, hourly.index[0])
-    storage_value = mu * (hourly["v"].iloc[-1] - v0)
+    mu = water_value(plant, inputs, hourly.index[0])
+    storage_value = mu * (hourly["v"].iloc[-1] - plant["model"]["v_start"])
     return {
         "revenue": hourly["revenue"].sum(),
         "storage_change_value": storage_value,
         "adj_revenue": hourly["revenue"].sum() + storage_value,
-        "spill_af": hourly["s"].sum() / 12.1,  # cfs·h -> acre-ft
+        "spill_af": hourly["s"].sum() / CFS_H_PER_AF,
         "forced_h": int(hourly["forced"].sum()),
-        "rec_short_h": int((hourly["rec_short"] > 1).sum()),
+        "release_short_h": int((hourly["release_short"] > 1).sum()),
     }
 
 
-def daily_adjusted_revenue(plant, df, hourly, v0=None):
+def daily_adjusted_revenue(plant, inputs, hourly):
     """Per-day revenue adjusted for that day's change in stored water (valued at that day's μ).
 
-    Differences between cases of these daily values show *when* forecast value is earned.
+    Differences between cases of these daily values show when forecast value is earned.
     """
-    v0 = plant["model"]["v0"] if v0 is None else v0
     days = hourly.index.normalize().unique()
     v_end = hourly["v"].resample("D").last().loc[days]
-    v_start = v_end.shift(1).fillna(v0)
-    mu = pd.Series([water_value(plant, df, d) for d in days], index=days)
-    rev = hourly["revenue"].resample("D").sum().loc[days]
-    return rev + mu * (v_end - v_start)
+    v_begin = v_end.shift(1).fillna(plant["model"]["v_start"])
+    mu = pd.Series([water_value(plant, inputs, d) for d in days], index=days)
+    revenue = hourly["revenue"].resample("D").sum().loc[days]
+    return revenue + mu * (v_end - v_begin)

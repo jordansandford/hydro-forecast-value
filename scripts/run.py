@@ -8,8 +8,8 @@ import itertools
 
 import pandas as pd
 
-from hydro.forecasts import METHODS
-from hydro.inputs import build_hourly
+from hydro.forecasts import FORECASTS
+from hydro.inputs import build_inputs
 from hydro.plant import load_plant
 from hydro.settings import RECORD_END, RECORD_START, RESULTS
 from hydro.simulate import SETTINGS, loss_vs_perfect, run_case
@@ -20,7 +20,7 @@ def main():
     ap.add_argument("config")
     ap.add_argument("--start", required=True, help="first simulated day")
     ap.add_argument("--end", required=True, help="last simulated day")
-    ap.add_argument("--forecast", nargs="+", default=["perfect", "persistence"], choices=METHODS)
+    ap.add_argument("--forecast", nargs="+", default=["perfect", "persistence"], choices=FORECASTS)
     ap.add_argument("--releases", nargs="+", default=["off"], choices=["on", "off"],
                     help="recreational releases on the plant's calendar")
     ap.add_argument("--window-days", nargs="+", type=int, default=[7])
@@ -28,7 +28,7 @@ def main():
     ap.add_argument("--storage-scale", nargs="+", type=float, default=[1.0])
     args = ap.parse_args()
 
-    inputs = build_hourly(load_plant(args.config), RECORD_START, RECORD_END)
+    inputs = build_inputs(load_plant(args.config), RECORD_START, RECORD_END)
     rows, hourly = [], {}
     for storage_scale in args.storage_scale:
         plant = load_plant(args.config, storage_scale)

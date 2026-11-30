@@ -197,14 +197,19 @@ def loss_vs_perfect(table):
     return out.drop(columns="perfect")
 
 
+def end_water_value(plant, inputs, hourly):
+    """μ ($/cfs·h) for valuing the water a simulated period leaves behind: the water value just
+    after its last hour, i.e. from the year of prices up to the end of the period."""
+    return water_value(plant, inputs, hourly.index[-1] + pd.Timedelta(hours=1))
+
+
 def period_metrics(plant, inputs, hourly):
     """Totals for a simulated period, with revenue adjusted for the change in stored water.
 
-    adj_revenue = revenue + μ × (end storage − start storage), with μ the water value at the
-    start of the period, so cases that end with more or less water are compared fairly.
+    adj_revenue = revenue + μ × (end storage − start storage), so cases that end with more or
+    less water are compared fairly.
     """
-    mu = water_value(plant, inputs, hourly.index[0])
-    storage_value = mu * (hourly["v"].iloc[-1] - plant["model"]["v_start"])
+    storage_value = end_water_value(plant, inputs, hourly) * (hourly["v"].iloc[-1] - plant["model"]["v_start"])
     return {
         "revenue": hourly["revenue"].sum(),
         "storage_change_value": storage_value,
@@ -216,13 +221,8 @@ def period_metrics(plant, inputs, hourly):
 
 
 def daily_adjusted_revenue(plant, inputs, hourly):
-    """Per-day revenue adjusted for that day's change in stored water (valued at that day's μ).
-
-    Differences between cases of these daily values show when forecast value is earned.
-    """
-    days = hourly.index.normalize().unique()
-    v_end = hourly["v"].resample("D").last().loc[days]
-    v_begin = v_end.shift(1).fillna(plant["model"]["v_start"])
-    mu = pd.Series([water_value(plant, inputs, d) for d in days], index=days)
-    revenue = hourly["revenue"].resample("D").sum().loc[days]
-    return revenue + mu * (v_end - v_begin)
+    """adj_revenue by day: each day's revenue plus μ × its change in stored water, with the same μ
+    as period_metrics, so the days sum to the period's adj_revenue."""
+    v_end = hourly["v"].resample("D").last()
+    v_begin = v_end.shift(1, fill_value=plant["model"]["v_start"])
+    return hourly["revenue"].resample("D").sum() + end_water_value(plant, inputs, hourly) * (v_end - v_begin)

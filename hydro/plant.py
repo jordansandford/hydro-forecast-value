@@ -15,10 +15,11 @@ import yaml
 CFS_H_PER_AF = 43560 / 3600  # 1 acre-foot = 43,560 ft³; 1 cfs·h = 3,600 ft³  ->  12.1 cfs·h/AF
 
 
-def load_plant(path):
+def load_plant(path, storage_scale=1.0):
     """Read a plant YAML file and return it as a dict with a derived "model" section.
 
-    Inputs:  path to config/<plant>.yaml
+    storage_scale multiplies the pond volume per foot (same elevation band).
+
     Outputs: dict with every YAML key as written, plus plant["model"] holding
              v_min, v_max, v0 (cfs·h), cfs_h_per_ft, q_max, f_min, f_ramp (cfs), eta (MWh/cfs·h)
     """
@@ -27,10 +28,11 @@ def load_plant(path):
 
     res = plant["reservoir"]
     lo_ft, hi_ft = res["band_ft"]
-    cfs_h_per_ft = res["storage_af_per_ft"] * CFS_H_PER_AF
+    cfs_h_per_ft = res["storage_af_per_ft"] * storage_scale * CFS_H_PER_AF
     v_max = (hi_ft - lo_ft) * cfs_h_per_ft
 
     plant["model"] = {
+        "storage_scale": storage_scale,
         "cfs_h_per_ft": cfs_h_per_ft,
         "v_min": 0.0,
         "v_max": v_max,

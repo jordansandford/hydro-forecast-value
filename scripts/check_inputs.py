@@ -4,12 +4,7 @@ Raw data is downloaded automatically if it is not stored locally.
 Usage (from the repo root):
     python -m scripts.check_inputs config/wilder.yaml [--start 2022-12-01] [--end 2026-10-31]
 
-Writes:
-    data/processed/<plant>_hourly.csv          model inputs
-    results/data_check/daily_balance.csv       daily water-balance residuals
-    results/data_check/lag_scan_<site>.csv     lag correlation for lagged components
-    results/data_check/toy_candidates.csv      candidate toy storms, ranked by natural-flow rise
-    figures/data_check.png                     inflow vs outflow, residuals, monthly bias
+Writes results/data_check*.
 """
 
 import argparse
@@ -17,11 +12,10 @@ import argparse
 import matplotlib.pyplot as plt
 import pandas as pd
 
-from hydro.settings import FIGURES, RESULTS
+from hydro.settings import RESULTS
 from hydro.plant import load_plant
 from hydro.inputs import build_hourly, check_balance, forecast_columns, lag_scan, load_gauge, save_hourly
 
-OUT = RESULTS / "data_check"
 BLUE, ORANGE, GRAY = "#2a78d6", "#eb6834", "#8a8984"
 
 SEASON = range(6, 11)                 # Jun-Oct, for the summer forecast-share statistic
@@ -39,8 +33,7 @@ def main():
     ap.add_argument("--end", default="2026-10-31")
     args = ap.parse_args()
     plant = load_plant(args.config)
-    OUT.mkdir(parents=True, exist_ok=True)
-    FIGURES.mkdir(exist_ok=True)
+    RESULTS.mkdir(exist_ok=True)
 
     df = build_hourly(plant, args.start, args.end)
     print(f"\twrote {save_hourly(df, plant).relative_to(RESULTS.parent)}")
@@ -51,12 +44,12 @@ def main():
     for c in plant["inflow"]["components"]:
         if c["lag_h"] > 0:
             scan = lag_scan(load_gauge(c["site"], args.start, args.end)["cfs"], df["outflow_obs"])
-            scan.to_csv(OUT / f"lag_scan_{c['site']}.csv", index_label="lag_h")
+            scan.to_csv(RESULTS / f"data_check_lag_scan_{c['site']}.csv", index_label="lag_h")
             print(f"\tlag scan {c['name']}: best {scan.idxmax()} h (corr {scan.max():.2f}); "
                   f"configured {c['lag_h']} h (corr {scan[c['lag_h']]:.2f})")
 
     daily = check_balance(df, plant)
-    daily.to_csv(OUT / "daily_balance.csv")
+    daily.to_csv(RESULTS / "data_check_daily_balance.csv")
     report_balance(daily, plant)
 
     ramp = df["outflow_obs"].diff().abs()  # source for the config's ramp limit
@@ -64,12 +57,12 @@ def main():
           f"p99 {ramp.quantile(0.99):,.0f}, max {ramp.max():,.0f}; config ramp {plant['model']['f_ramp']:,.0f}")
 
     cands = toy_candidates(df, plant)
-    cands.to_csv(OUT / "toy_candidates.csv", index=False)
+    cands.to_csv(RESULTS / "data_check_toy_candidates.csv", index=False)
     print("\ttoy candidates (top 12, by rise in the forecast part of inflow):")
     print(cands.head(12).to_string(index=False, float_format=lambda x: f"{x:,.1f}"))
 
     plot(daily, plant)
-    print("\twrote figures/data_check.png")
+    print("\twrote results/data_check.png")
 
 
 def summarize(df, fc):
@@ -160,7 +153,7 @@ def plot(daily, plant):
         a.grid(alpha=0.2)
         a.spines[["top", "right"]].set_visible(False)
     fig.tight_layout()
-    fig.savefig(FIGURES / "data_check.png", dpi=150)
+    fig.savefig(RESULTS / "data_check.png", dpi=150)
 
 
 if __name__ == "__main__":

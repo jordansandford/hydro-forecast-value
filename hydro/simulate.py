@@ -11,6 +11,8 @@ boundary, if the turbine flow inherited from the previous day makes the window i
 previous hour is waived for that day only; such days are logged (ramp_waived).
 """
 
+import time
+
 import numpy as np
 import pandas as pd
 
@@ -18,6 +20,8 @@ from hydro.forecasts import inflow_forecast
 from hydro.model import InfeasibleWindow, solve_window
 
 TOL = 1e-6
+# The columns that identify a case in a results table.
+SETTINGS = ["plant", "start", "end", "forecast", "window_days", "releases", "mu_scale", "storage_scale"]
 
 
 def release_schedule(plant, index):
@@ -131,6 +135,42 @@ def run_rolling(plant, df, start, end, method, window_days=7, releases=True, mu_
     out["elev_ft"] = plant["reservoir"]["band_ft"][0] + out["v"] / p["cfs_h_per_ft"]
     out["revenue"] = out["lmp_da"] * p["eta"] * out["q"]
     return out, pd.DataFrame(log)
+
+
+def run_case(plant, inputs, start, end, forecast, window_days=7, releases=True, mu_scale=1.0):
+    """Simulate one case from `start` to `end` (inclusive days) and summarize it.
+
+    Outputs: (row, hourly). row holds the case's SETTINGS, its period totals and its solve statistics.
+    """
+    t_start = time.time()
+    hourly, log = run_rolling(plant, inputs, start, end, forecast, window_days, releases, mu_scale)
+    row = {
+        "plant": plant["name"],
+        "start": str(pd.Timestamp(start).date()),
+        "end": str(pd.Timestamp(end).date()),
+        "forecast": forecast,
+        "window_days": window_days,
+        "releases": releases,
+        "mu_scale": mu_scale,
+        "storage_scale": plant["model"]["storage_scale"],
+        **period_metrics(plant, inputs, hourly),
+        "ramp_waived_days": int(log["ramp_waived"].sum()),
+        "solves": len(log),
+        "solve_ms": 1000 * log["solve_time"].mean(),
+        "wall_s": time.time() - t_start,
+    }
+    return row, hourly
+
+
+def loss_vs_perfect(table):
+    """Add loss_usd and loss_pct: storage-adjusted revenue below the perfect-foresight case that
+    shares every other setting (NaN where there is none)."""
+    others = [c for c in SETTINGS if c != "forecast"]
+    perfect = table.loc[table["forecast"] == "perfect", [*others, "adj_revenue"]]
+    out = table.merge(perfect.rename(columns={"adj_revenue": "perfect"}), on=others, how="left")
+    out["loss_usd"] = out["perfect"] - out["adj_revenue"]
+    out["loss_pct"] = 100 * out["loss_usd"] / out["perfect"]
+    return out.drop(columns="perfect")
 
 
 def period_metrics(plant, df, hourly, v0=None):

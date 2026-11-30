@@ -37,10 +37,23 @@ Run from the repo root:
 ```bash
 python -m scripts.check_inputs config/wilder.yaml   # build inputs, data sense checks
 python -m scripts.check_model                       # hand-solved model sense checks
-python -m scripts.run_toy config/wilder.yaml        # toy example: storm periods, figures, summary table
-python -m scripts.run_year config/wilder.yaml       # full-year run (default 2024): annual loss, solve times
-python -m scripts.run_sensitivity config/wilder.yaml  # μ check and storage sweep on the toy storm
+
+# storm week: three forecasts, with and without the recreational release; then its figure
+python -m scripts.run config/wilder.yaml --start 2025-10-30 --end 2025-11-05 \
+    --forecast perfect persistence nwm --releases on off
+python -m scripts.figures config/wilder.yaml hourly
+
+# full year, perfect foresight vs persistence; then the daily revenue gap
+python -m scripts.run config/wilder.yaml --start 2024-01-01 --end 2024-12-31
+python -m scripts.figures config/wilder.yaml daily
+
+# sweeps: any list-valued flag is crossed with the others
+python -m scripts.run config/wilder.yaml --start 2025-10-30 --end 2025-11-05 --releases on \
+    --storage-scale 0.25 0.5 1 2 4 8
 ```
+
+Each run prints its table and overwrites `results/scratch.csv` (one row per case) and
+`results/scratch_hourly.csv`; `python -m scripts.run -h` lists the flags.
 
 ## Layout
 
@@ -53,8 +66,7 @@ hydro/                library code
   forecasts.py        perfect, persistence and NWM inflow forecasts
   model.py            one planning window LP
   simulate.py         rolling-horizon operation and real-time step
-scripts/              one script per result; logic lives in hydro/
+scripts/              run.py (simulate cases), figures.py, and the two checks; logic lives in hydro/
 data/raw/             downloaded data
+results/              tables and figures from the last run
 ```
-
-Outputs go to `results/` and `figures/` (git-ignored for now).

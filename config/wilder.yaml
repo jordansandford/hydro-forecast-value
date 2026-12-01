@@ -5,6 +5,8 @@
 #   VT 401  = VT ANR 401 Certification (filed 2025-04-17)
 #   FEIS    = FERC Final Environmental Impact Statement (2026-01-30)
 #   AW 2024 = American Whitewater et al. comments to FERC (2024-05-13)
+#   PAD     = TransCanada Hydro Northeast, Wilder Pre-Application Document (2012-10-30)
+#   USGS    = drainage areas from the USGS site records
 
 name: wilder
 ferc_project: P-1892
@@ -24,7 +26,8 @@ reservoir:
 
 flows:
   min_flow_cfs: 675               # current license minimum flow (or inflow, if less), VT 401
-  ramp_cfs_per_h: 4000            # turbine flow; spill exempt. Observed: p99 hourly change in outflow at West Lebanon, 2022-12 to 2026-10 (scripts/check_inputs.py)
+  ramp_cfs_per_h: 4000            # turbine flow; spill exempt. Between the p95 (2,850) and p99 (4,790) of the observed hourly
+                                  # change in outflow over water years 2018-2026 (scripts/check_inputs.py)
 
 inflow:
   # Inflow = sum of components, each a USGS gauge × scale, shifted by lag_h.
@@ -38,15 +41,16 @@ inflow:
     - name: natural               # White River at West Hartford: unregulated proxy for the
       site: "01144000"            # ~731 mi² ungauged local area
       lag_h: 0
-      scale: 1.1525               # fitted so mean inflow = mean observed outflow over 2022-12-01 to
-                                  # 2026-10-31 (scripts/check_inputs.py)
+      scale: 1.059                # drainage-area ratio (3,375 − 2,644) / 690 mi²: Wilder Dam (FEIS §2.1) less
+                                  # CT at Wells River, over White River at West Hartford (USGS)
       forecast: true
       nwm_feature_id: 6084505     # NWM reach at USGS 01144000 (NWPS gauge WEHV1 crosswalk; NWM nudges this reach)
   validation:
     # Observed outflow = Σ scale × gauge. Wilder: West Lebanon − 1.039 × White (White joins below Wilder)
     outflow:
       - {site: "01144500", scale: 1.0}      # CT at West Lebanon
-      - {site: "01144000", scale: -1.039}   # White River gauge -> mouth drainage-area ratio. Unverified
+      - {site: "01144000", scale: -1.039}   # White River below its gauge and small tributaries above West Lebanon,
+                                            # by drainage area: (4,092 − 3,375) / 690 mi² (PAD §3.5; USGS)
 
 recreation:
   flow_cfs: 5000                  # VT 401 Table 28 (Study 31): surfable ~4,700-6,700 cfs; taken at the dam

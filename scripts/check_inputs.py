@@ -1,7 +1,7 @@
 """Build the hourly input table and run sense checks on the inflow decomposition.
 
-Also the source of two config values: the scale k of the forecast inflow component and the ramp
-limit (p99 hourly change in observed outflow), each fitted on the period given by --start and --end.
+The inflow scale is set by drainage area, so the scale that would balance volumes against observed
+outflow is an independent check on it. The observed hourly change in outflow backs the ramp limit.
 """
 
 import argparse
@@ -9,7 +9,7 @@ import argparse
 import matplotlib.pyplot as plt
 import pandas as pd
 
-from hydro.inputs import build_inputs, forecast_columns, load_gauge
+from hydro.inputs import build_inputs, forecast_columns
 from hydro.plant import load_plant
 from hydro.settings import RECORD_END, RECORD_START, RESULTS
 
@@ -38,14 +38,9 @@ def main():
     summarize(inputs, forecast_cols)
     for c in plant["inflow"]["components"]:
         if c["forecast"]:
-            print(f"\tscale of {c['name']}: fitted {fitted_scale(inputs, plant, c['name']):.4f}, config {c['scale']}")
-
-    for c in plant["inflow"]["components"]:
-        if c["lag_h"] > 0:
-            scan = lag_scan(load_gauge(c["site"], args.start, args.end)["cfs"], inputs["outflow_obs"])
-            scan.to_csv(RESULTS / f"data_check_lag_scan_{c['site']}.csv", index_label="lag_h")
-            print(f"\tlag scan {c['name']}: best {scan.idxmax()} h (corr {scan.max():.2f}); "
-                  f"configured {c['lag_h']} h (corr {scan[c['lag_h']]:.2f})")
+            print(f"\tscale of {c['name']}: {fitted_scale(inputs, plant, c['name']):.4f} balances volumes, config {c['scale']}")
+            print("\t  by water year: " + ", ".join(f"{year} {fitted_scale(g, plant, c['name']):.2f}"
+                                                    for year, g in inputs.groupby(water_year(inputs.index))))
 
     daily = check_balance(inputs, plant)
     daily.to_csv(RESULTS / "data_check_daily_balance.csv")
@@ -74,11 +69,16 @@ def summarize(inputs, forecast_cols):
     summer = ok & inputs.index.month.isin(SEASON)
     share_s = inputs.loc[summer, "forecastable"].mean() / inputs.loc[summer, "inflow"].mean()
     print(f"\tforecast share of inflow ({'+'.join(forecast_cols)}): all {share:.1%}, Jun-Oct {share_s:.1%}")
-    print("\thours without data by water year (Oct-Sep, named for the year it ends in):")
-    for year, g in inputs.groupby(inputs.index.year + (inputs.index.month >= 10)):
+    print("\thours without data by water year:")
+    for year, g in inputs.groupby(water_year(inputs.index)):
         gap = g["inflow"].isna()
         longest = gap.groupby((~gap).cumsum()).sum().max()
         print(f"\t  {year}: inflow {gap.sum():,} (longest gap {longest:,} h), price {g['lmp_da'].isna().sum():,}")
+
+
+def water_year(index):
+    """October to September, named for the year it ends in."""
+    return index.year + (index.month >= 10)
 
 
 def fitted_scale(inputs, plant, name):
@@ -169,7 +169,6 @@ def plot(daily, plant):
     fig.savefig(RESULTS / "data_check.png", dpi=150)
 
 
-
 def check_balance(inputs, plant):
     """Daily water balance of the inflow decomposition against observed outflow.
 
@@ -186,20 +185,6 @@ def check_balance(inputs, plant):
     daily["within_band"] = daily["resid"].abs() * 24 <= plant["model"]["v_max"]
     daily["approved"] = inputs["approved"].resample("D").min().astype(bool)[complete]
     return daily
-
-
-def lag_scan(gauge_cfs, outflow, lags=range(0, 25)):
-    """Correlation between the hourly fluctuations of an upstream gauge (shifted by each lag)
-    and of the outflow. Fluctuation = value minus its centred 24-h mean, which removes the
-    seasonal level so the peak picks up the travel time of daily release cycles.
-
-    Outputs: Series of correlation by lag (hours).
-    """
-    def wiggle(s):
-        return s - s.rolling(24, center=True, min_periods=18).mean()
-
-    g, o = wiggle(gauge_cfs), wiggle(outflow)
-    return pd.Series({lag: g.shift(lag).corr(o) for lag in lags}, name="corr")
 
 
 if __name__ == "__main__":

@@ -15,6 +15,9 @@ BASE = {
     "window_days": 7,      # planning window of each daily solve
     "mu_scale": 1.0,       # multiplies the water value μ in the solves
     "storage_scale": 1.0,  # multiplies the pond volume per foot
+    "lead_h": 14,          # hours before a day starts that its schedule is fixed, on the forecast made then and
+                           # the pond level projected then: 10:00 the day before, when ISO-NE's day-ahead
+                           # offers are due (10:30 since October 2020). 0 fixes it at midnight
     "settlement": "two-settlement",  # the schedule is paid the day-ahead price and the deviation from it the
                                      # real-time price; "day-ahead" pays every hour the day-ahead price
 }

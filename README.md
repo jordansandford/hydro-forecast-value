@@ -58,6 +58,10 @@ python -m scripts.figures config/wilder.yaml daily
 # day-ahead price
 python -m scripts.run config/wilder.yaml --settlement two-settlement day-ahead --name settlement
 
+# what the decision time is worth: the base, whose schedules are fixed at 10:00 the day before,
+# beside the same run with schedules fixed at midnight
+python -m scripts.run config/wilder.yaml --lead-h 14 0 --name lead
+
 # sweeps: any list-valued flag is crossed with the others
 python -m scripts.run config/wilder.yaml --start 2025-10-30 --end 2025-11-05 --releases on \
     --storage-scale 0.25 0.5 1 2 4 8

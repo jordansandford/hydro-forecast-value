@@ -27,19 +27,21 @@ def main():
     ap.add_argument("--window-days", nargs="+", type=int, default=[BASE["window_days"]])
     ap.add_argument("--mu-scale", nargs="+", type=float, default=[BASE["mu_scale"]])
     ap.add_argument("--storage-scale", nargs="+", type=float, default=[BASE["storage_scale"]])
+    ap.add_argument("--lead-h", nargs="+", type=int, default=[BASE["lead_h"]],
+                    help="hours before a day starts that its schedule is fixed")
     ap.add_argument("--settlement", nargs="+", default=[BASE["settlement"]], choices=SETTLEMENTS,
                     help="how revenue is settled; day-ahead needs no real-time prices")
     ap.add_argument("--name", default="scratch", help="results file name; give one to keep a run")
     args = ap.parse_args()
 
-    inputs = inputs_for_run(load_plant(args.config), args.start, args.end, max(args.window_days))
+    inputs = inputs_for_run(load_plant(args.config), args.start, args.end, max(args.window_days), max(args.lead_h))
     rows, hourly = [], {}
     for storage_scale in args.storage_scale:
         plant = load_plant(args.config, storage_scale)
-        for settlement, releases, window_days, mu_scale, forecast in itertools.product(
-                args.settlement, args.releases, args.window_days, args.mu_scale, args.forecast):
-            row, hourly[len(rows)] = run_case(plant, inputs, args.start, args.end, forecast,
-                                              window_days, releases == "on", mu_scale, settlement)
+        for settlement, lead_h, releases, window_days, mu_scale, forecast in itertools.product(
+                args.settlement, args.lead_h, args.releases, args.window_days, args.mu_scale, args.forecast):
+            row, hourly[len(rows)] = run_case(plant, inputs, args.start, args.end, forecast, window_days,
+                                              releases == "on", mu_scale, lead_h, settlement)
             rows.append(row)
             print(f"\tcase {len(rows) - 1} done in {row['wall_s']:.0f} s", flush=True)
 

@@ -43,7 +43,8 @@ def main():
         raise SystemExit("the run has no perfect-foresight case to compare against")
 
     plant = load_plant(args.config, table["storage_scale"].iloc[0])
-    inputs = inputs_for_run(plant, table["start"].iloc[0], table["end"].iloc[0], table["window_days"].max())
+    inputs = inputs_for_run(plant, table["start"].iloc[0], table["end"].iloc[0], table["window_days"].max(),
+                            table["lead_h"].max())
     draw, suffix = FIGURES[args.figure]
     path = RESULTS / f"{args.name}_{args.figure}{suffix}"
     draw(plant, inputs, runs, path)

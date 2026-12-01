@@ -7,7 +7,7 @@ Usage (from the repo root):
 import numpy as np
 
 from hydro.model import solve_window
-from hydro.simulate import realize_day, two_settlement_revenue
+from hydro.simulate import projected_start, realize_day, two_settlement_revenue
 
 
 def tiny_plant(**overrides):
@@ -87,6 +87,12 @@ def main():
     #     ahead at 20 = 100, 1 bought back at 30 -> 70.
     revenue = two_settlement_revenue(tiny_plant(), np.array([10, 20]), np.array([4, 30]), np.array([0, 5]), np.array([3, 4]))
     results += [check("two-settlement revenue", revenue, [12, 70])]
+
+    # 12. Projected start, schedule fixed 2 hours before the day: the day before plans q = 1 every hour
+    #     and its pond sat at 5. From there the last two hours are forecast at inflow 4:
+    #     5 + 4 - 1 = 8, then 8 + 4 - 1 = 11 > 10, so the turbines take 1 more -> pond 10, turbine flow 2.
+    day_before = {"v0": 5.0, "v": np.full(24, 5.0), "q_plan": np.ones(24), "s_plan": np.zeros(24), "release_flow": np.zeros(24)}
+    results += [check("projected start", projected_start(tiny_plant(), day_before, np.array([4.0, 4.0]), lead_h=2), [10, 2])]
 
     print(f"\n\t{sum(results)}/{len(results)} checks passed")
     if not all(results):

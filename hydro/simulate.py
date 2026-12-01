@@ -204,13 +204,15 @@ def end_water_value(plant, inputs, hourly):
     return water_value(plant, inputs, hourly.index[-1] + pd.Timedelta(hours=1))
 
 
-def period_metrics(plant, inputs, hourly):
+def period_metrics(plant, inputs, hourly, v_before=None):
     """Totals for a simulated period, with revenue adjusted for the change in stored water.
 
     adj_revenue = revenue + μ × (end storage − start storage), so cases that end with more or
-    less water are compared fairly.
+    less water are compared fairly. v_before is the storage just before the period (cfs·h); the
+    default is a run's starting storage.
     """
-    storage_value = end_water_value(plant, inputs, hourly) * (hourly["v"].iloc[-1] - plant["model"]["v_start"])
+    v_before = plant["model"]["v_start"] if v_before is None else v_before
+    storage_value = end_water_value(plant, inputs, hourly) * (hourly["v"].iloc[-1] - v_before)
     return {
         "revenue": hourly["revenue"].sum(),
         "storage_change_value": storage_value,
@@ -221,9 +223,9 @@ def period_metrics(plant, inputs, hourly):
     }
 
 
-def daily_adjusted_revenue(plant, inputs, hourly):
+def daily_adjusted_revenue(plant, inputs, hourly, v_before=None):
     """adj_revenue by day: each day's revenue plus μ × its change in stored water, with the same μ
-    as period_metrics, so the days sum to the period's adj_revenue."""
+    and v_before as period_metrics, so the days sum to the period's adj_revenue."""
     v_end = hourly["v"].resample("D").last()
-    v_begin = v_end.shift(1, fill_value=plant["model"]["v_start"])
+    v_begin = v_end.shift(1, fill_value=plant["model"]["v_start"] if v_before is None else v_before)
     return hourly["revenue"].resample("D").sum() + end_water_value(plant, inputs, hourly) * (v_end - v_begin)

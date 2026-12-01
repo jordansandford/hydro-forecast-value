@@ -1,9 +1,10 @@
-"""Draw a figure from the last run in results/ (scratch.csv and scratch_hourly.csv).
+"""Draw a figure or build a table from a run in results/ (<name>.csv and <name>_hourly.csv).
 
     hourly   price, natural inflow, outflow and pond level by hour, one line per forecast
     daily    natural inflow and the perfect − persistence revenue gap by day
+    years    loss against perfect foresight by water year, with the part on storm days (a table)
 
-Only the cases that share the first case's settings (other than the forecast) are drawn.
+Only the cases that share the first case's settings (other than the forecast) are used.
 """
 
 import argparse
@@ -14,10 +15,10 @@ import pandas as pd
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 
-from hydro.inputs import build_inputs, forecast_columns
+from hydro.inputs import build_inputs, forecast_columns, storm_days, water_year
 from hydro.plant import load_plant
 from hydro.settings import RECORD_END, RECORD_START, RESULTS
-from hydro.simulate import SETTINGS, daily_adjusted_revenue
+from hydro.simulate import SETTINGS, daily_adjusted_revenue, period_metrics
 
 BLUE, ORANGE, AQUA = "#2a78d6", "#eb6834", "#1baf7a"
 DARK, GRID, SHADE = "#52514e", "#8a8984", "#e6e5e1"
@@ -30,20 +31,22 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("config")
     ap.add_argument("figure", choices=FIGURES)
+    ap.add_argument("--name", default="scratch", help="the run to draw from")
     args = ap.parse_args()
 
-    table = pd.read_csv(RESULTS / "scratch.csv", index_col="case")
-    hourly = pd.read_csv(RESULTS / "scratch_hourly.csv", index_col=["case", "t"], parse_dates=["t"])
+    table = pd.read_csv(RESULTS / f"{args.name}.csv", index_col="case")
+    hourly = pd.read_csv(RESULTS / f"{args.name}_hourly.csv", index_col=["case", "t"], parse_dates=["t"])
     others = [c for c in SETTINGS if c != "forecast"]
     shown = table.index[(table[others] == table[others].iloc[0]).all(axis=1)]
     runs = {table.at[case, "forecast"]: hourly.loc[case] for case in shown}
     if "perfect" not in runs:
-        raise SystemExit("the last run has no perfect-foresight case to compare against")
+        raise SystemExit("the run has no perfect-foresight case to compare against")
 
     plant = load_plant(args.config, table["storage_scale"].iloc[0])
     inputs = build_inputs(plant, RECORD_START, RECORD_END)
-    path = RESULTS / f"scratch_{args.figure}.png"
-    FIGURES[args.figure](plant, inputs, runs, path)
+    draw, suffix = FIGURES[args.figure]
+    path = RESULTS / f"{args.name}_{args.figure}{suffix}"
+    draw(plant, inputs, runs, path)
     print(f"\twrote {path.relative_to(RESULTS.parent)}")
 
 
@@ -121,7 +124,47 @@ def plot_daily(plant, inputs, runs, path):
     plt.close(fig)
 
 
-FIGURES = {"hourly": plot_hourly, "daily": plot_daily}
+def table_years(plant, inputs, runs, path):
+    """One row per water year and forecast, and their sum.
+
+    Each year stands alone: its change in stored water is valued at its own end-of-year μ, as a run
+    of that year would be scored.
+    """
+    storm = storm_days(plant, inputs)
+    rows = []
+    for year, index in runs["perfect"].groupby(water_year(runs["perfect"].index)).groups.items():
+        totals, daily = {}, {}
+        for f, h in runs.items():
+            v_before = h["v"].shift(1, fill_value=plant["model"]["v_start"]).loc[index[0]]
+            totals[f] = period_metrics(plant, inputs, h.loc[index], v_before)
+            daily[f] = daily_adjusted_revenue(plant, inputs, h.loc[index], v_before)
+        on_storm_days = storm.reindex(daily["perfect"].index)
+        for f in runs:
+            if f == "perfect":
+                continue
+            loss = daily["perfect"] - daily[f]
+            rows.append({
+                "water_year": str(year), "forecast": f,
+                "perfect_usd": totals["perfect"]["adj_revenue"],
+                "loss_usd": loss.sum(),
+                "extra_spill_af": totals[f]["spill_af"] - totals["perfect"]["spill_af"],
+                "forced_h": totals[f]["forced_h"],
+                "days": len(loss), "storm_days": int(on_storm_days.sum()),
+                "storm_loss_usd": loss[on_storm_days].sum(),
+            })
+    years = pd.DataFrame(rows)
+    total = years.groupby("forecast", as_index=False).sum(numeric_only=True).assign(water_year="all")
+    table = pd.concat([years, total], ignore_index=True)
+    table.insert(4, "loss_pct", 100 * table["loss_usd"] / table["perfect_usd"])
+    table["storm_loss_pct"] = 100 * table["storm_loss_usd"] / table["loss_usd"]
+    table.to_csv(path, index=False)
+    print(table.to_string(index=False, float_format=lambda x: f"{x:,.2f}"))
+    for f, t in table[table["water_year"] != "all"].groupby("forecast"):
+        print(f"\t{f}: mean loss {t['loss_usd'].mean():,.0f} $ a year; "
+              f"{t['loss_pct'].min():.2f}% to {t['loss_pct'].max():.2f}% by water year")
+
+
+FIGURES = {"hourly": (plot_hourly, ".png"), "daily": (plot_daily, ".png"), "years": (table_years, ".csv")}
 
 
 if __name__ == "__main__":

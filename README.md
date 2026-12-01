@@ -4,8 +4,8 @@
 
 A price-taking reservoir hydro plant commits each day's hourly turbine schedule from a
 7-day look-ahead LP, solved on a rolling window against an inflow forecast. The schedule
-then plays out against actual inflow. Comparing revenue under persistence and perfect
-foresight (NWM later) measures what a better forecast is worth. The first test case is
+then plays out against actual inflow. Comparing revenue under persistence, the National Water
+Model and perfect foresight measures what a better forecast is worth. The first test case is
 Wilder Dam (Connecticut River, NH/VT, ISO-NE).
 
 ## Setup
@@ -43,7 +43,12 @@ python -m scripts.run config/wilder.yaml --start 2025-10-30 --end 2025-11-05 \
     --forecast perfect persistence nwm --releases on off
 python -m scripts.figures config/wilder.yaml hourly
 
-# full year, perfect foresight vs persistence; then the daily revenue gap
+# base case: water years 2018-2026 in one run, perfect foresight vs persistence; then the loss
+# by water year
+python -m scripts.run config/wilder.yaml --start 2017-10-01 --end 2026-09-30 --name base
+python -m scripts.figures config/wilder.yaml years --name base
+
+# one year; then the daily revenue gap
 python -m scripts.run config/wilder.yaml --start 2024-01-01 --end 2024-12-31
 python -m scripts.figures config/wilder.yaml daily
 
@@ -52,8 +57,9 @@ python -m scripts.run config/wilder.yaml --start 2025-10-30 --end 2025-11-05 --r
     --storage-scale 0.25 0.5 1 2 4 8
 ```
 
-Each run prints its table and overwrites `results/scratch.csv` (one row per case) and
-`results/scratch_hourly.csv`; `python -m scripts.run -h` lists the flags.
+Each run prints its table and writes `results/<name>.csv` (one row per case) and
+`results/<name>_hourly.csv`. Without `--name` the name is `scratch`, which the next run
+replaces. `python -m scripts.run -h` lists the flags.
 
 ## Layout
 
@@ -68,5 +74,5 @@ hydro/                library code
   simulate.py         rolling-horizon operation and real-time step
 scripts/              run.py (simulate cases), figures.py, and the two checks; logic lives in hydro/
 data/raw/             downloaded data
-results/              tables and figures from the last run
+results/              tables and figures, named after the run they come from
 ```

@@ -9,7 +9,7 @@ import argparse
 import matplotlib.pyplot as plt
 import pandas as pd
 
-from hydro.inputs import build_inputs, forecast_columns
+from hydro.inputs import build_inputs, forecast_columns, water_year
 from hydro.plant import load_plant
 from hydro.settings import RECORD_END, RECORD_START, RESULTS
 
@@ -74,11 +74,6 @@ def summarize(inputs, forecast_cols):
         gap = g["inflow"].isna()
         longest = gap.groupby((~gap).cumsum()).sum().max()
         print(f"\t  {year}: inflow {gap.sum():,} (longest gap {longest:,} h), price {g['lmp_da'].isna().sum():,}")
-
-
-def water_year(index):
-    """October to September, named for the year it ends in."""
-    return index.year + (index.month >= 10)
 
 
 def fitted_scale(inputs, plant, name):

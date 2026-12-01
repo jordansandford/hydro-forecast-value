@@ -1,6 +1,7 @@
 """Simulate one plant over one period, for every combination of the list-valued flags.
 
-Each run overwrites results/scratch.csv (one row per case) and results/scratch_hourly.csv.
+Each run writes results/<name>.csv (one row per case) and results/<name>_hourly.csv. The default
+name is scratch, so an unnamed run replaces the one before it.
 """
 
 import argparse
@@ -26,6 +27,7 @@ def main():
     ap.add_argument("--window-days", nargs="+", type=int, default=[7])
     ap.add_argument("--mu-scale", nargs="+", type=float, default=[1.0])
     ap.add_argument("--storage-scale", nargs="+", type=float, default=[1.0])
+    ap.add_argument("--name", default="scratch", help="results file name; give one to keep a run")
     args = ap.parse_args()
 
     inputs = build_inputs(load_plant(args.config), RECORD_START, RECORD_END)
@@ -42,8 +44,8 @@ def main():
     table = loss_vs_perfect(pd.DataFrame(rows))
     table.index.name = "case"
     RESULTS.mkdir(exist_ok=True)
-    table.to_csv(RESULTS / "scratch.csv")
-    pd.concat(hourly, names=["case"]).to_csv(RESULTS / "scratch_hourly.csv")
+    table.to_csv(RESULTS / f"{args.name}.csv")
+    pd.concat(hourly, names=["case"]).to_csv(RESULTS / f"{args.name}_hourly.csv")
 
     constant = [c for c in SETTINGS if table[c].nunique() == 1]
     print("\n\t" + ", ".join(f"{c}={table[c].iloc[0]}" for c in constant))

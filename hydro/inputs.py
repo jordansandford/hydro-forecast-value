@@ -10,6 +10,8 @@ import pandas as pd
 
 from hydro.sources import isone, usgs
 
+STORM_RISE_QUANTILE = 0.95  # a storm day's rise in daily mean natural inflow is in the top 5% of days
+STORM_DAYS_BEFORE, STORM_DAYS_AFTER = 1, 3  # the storm window around each storm day
 MAX_GAP_H = 12  # gauge gaps up to this long are interpolated (USGS estimates for iced periods
                 # come up to 12 h apart); longer gaps stay NaN
 
@@ -50,6 +52,24 @@ def build_inputs(plant, start, end):
 def forecast_columns(plant):
     """Names of the inflow components that a forecast must predict."""
     return [c["name"] for c in plant["inflow"]["components"] if c["forecast"]]
+
+
+def water_year(index):
+    """October to September, named for the year it ends in."""
+    return index.year + (index.month >= 10)
+
+
+def storm_days(plant, inputs):
+    """True for each day in a storm window, judged on natural inflow alone.
+
+    A storm day is one whose daily mean of the forecast components rises from the day before by
+    more than the STORM_RISE_QUANTILE of such rises over the record. Its window runs from STORM_DAYS_BEFORE
+    days earlier, when foresight can still make room, to STORM_DAYS_AFTER days later.
+    """
+    rise = inputs[forecast_columns(plant)].sum(axis=1).resample("D").mean().diff()
+    storm = rise > rise.quantile(STORM_RISE_QUANTILE)
+    shifts = range(-STORM_DAYS_BEFORE, STORM_DAYS_AFTER + 1)
+    return pd.concat([storm.shift(k, fill_value=False) for k in shifts], axis=1).any(axis=1)
 
 
 def load_gauge(site, start, end):

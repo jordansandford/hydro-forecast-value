@@ -19,9 +19,8 @@ import pandas as pd
 from hydro.forecasts import inflow_forecast
 from hydro.model import InfeasibleWindow, solve_window
 from hydro.plant import CFS_H_PER_AF
+from hydro.settings import COMMIT_H, MU_LOOKBACK_DAYS
 
-COMMIT_H = 24  # hours of each daily solve that are committed and played out
-MU_LOOKBACK_DAYS = 365
 TOL = 1e-6  # cfs·h beyond a pond limit before the real-time step deviates
 CHECK_TOL = 1e-3  # cfs or cfs·h by which a realized schedule may miss a hard rule (solver precision)
 # The columns that identify a case in a results table.
@@ -91,7 +90,7 @@ def realize_day(plant, q_plan, s_plan, inflow, v0, release_flow=None):
     return {"q": q, "s": s, "v": v, "forced": forced, "release_short": release_short}
 
 
-def run_rolling(plant, inputs, start, end, forecast, window_days=7, releases=True, mu_scale=1.0, solver="highs"):
+def run_rolling(plant, inputs, start, end, forecast, window_days, releases, mu_scale, solver="highs"):
     """Simulate daily rolling operation from `start` to `end` (inclusive days).
 
     inputs must extend window_days beyond `end` (for the look-ahead) and a full year of prices
@@ -162,7 +161,7 @@ def assert_hard_rules(plant, hourly):
             raise RuntimeError(f"{rule} by {amount.max():.4g} (cfs or cfs·h) at {amount.idxmax()}")
 
 
-def run_case(plant, inputs, start, end, forecast, window_days=7, releases=True, mu_scale=1.0):
+def run_case(plant, inputs, start, end, forecast, window_days, releases, mu_scale):
     """Simulate one case from `start` to `end` (inclusive days) and summarize it.
 
     Outputs: (row, hourly). row holds the case's SETTINGS, its period totals and its solve statistics.

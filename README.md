@@ -66,6 +66,7 @@ replaces. `python -m scripts.run -h` lists the flags.
 ```
 config/<plant>.yaml   plant parameters with sources (one file per plant)
 hydro/                library code
+  settings.py         modelling choices that are not plant parameters: the base case and the fixed choices
   plant.py            load a plant config and derive model units
   sources/            data downloads (usgs.py, isone.py, nwm.py)
   inputs.py           build a plant's hourly inputs

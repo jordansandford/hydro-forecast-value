@@ -9,6 +9,8 @@ The YAML holds sourced values in source units (ft, AF, cfs, MW). The rest of the
 
 import yaml
 
+from hydro.settings import POND_START
+
 CFS_H_PER_AF = 43560 / 3600  # 1 acre-foot = 43,560 ft³; 1 cfs·h = 3,600 ft³
 
 
@@ -29,7 +31,7 @@ def load_plant(path, storage_scale=1.0):
         "cfs_h_per_ft": cfs_h_per_ft,
         "v_min": 0.0,
         "v_max": v_max,
-        "v_start": v_max / 2,  # every case starts with the pond at the middle of the band
+        "v_start": POND_START * v_max,
         "q_max": float(plant["station"]["q_max_cfs"]),
         "f_min": float(plant["flows"]["min_flow_cfs"]),
         "f_ramp": float(plant["flows"]["ramp_cfs_per_h"]),

@@ -8,12 +8,8 @@ For Wilder: I = Wells River (lag 8 h, known) + k × White River (forecast).
 
 import pandas as pd
 
+from hydro.settings import MAX_GAP_H, STORM_DAYS_AFTER, STORM_DAYS_BEFORE, STORM_RISE_QUANTILE
 from hydro.sources import isone, usgs
-
-STORM_RISE_QUANTILE = 0.95  # a storm day's rise in daily mean natural inflow is in the top 5% of days
-STORM_DAYS_BEFORE, STORM_DAYS_AFTER = 1, 3  # the storm window around each storm day
-MAX_GAP_H = 12  # gauge gaps up to this long are interpolated (USGS estimates for iced periods
-                # come up to 12 h apart); longer gaps stay NaN
 
 
 def build_inputs(plant, start, end):

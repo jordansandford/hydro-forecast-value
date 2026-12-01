@@ -1,4 +1,5 @@
-"""Simulate one plant over one period, for every combination of the list-valued flags.
+"""Simulate one plant over one period, for every combination of the list-valued flags. A flag left
+out takes its base-case value from hydro/settings.py.
 
 Each run writes results/<name>.csv (one row per case) and results/<name>_hourly.csv. The default
 name is scratch, so an unnamed run replaces the one before it.
@@ -12,7 +13,7 @@ import pandas as pd
 from hydro.forecasts import FORECASTS
 from hydro.inputs import build_inputs
 from hydro.plant import load_plant
-from hydro.settings import RECORD_END, RECORD_START, RESULTS
+from hydro.settings import BASE, RECORD_END, RECORD_START, RESULTS
 from hydro.simulate import SETTINGS, loss_vs_perfect, run_case
 
 
@@ -21,12 +22,12 @@ def main():
     ap.add_argument("config")
     ap.add_argument("--start", required=True, help="first simulated day")
     ap.add_argument("--end", required=True, help="last simulated day")
-    ap.add_argument("--forecast", nargs="+", default=["perfect", "persistence"], choices=FORECASTS)
-    ap.add_argument("--releases", nargs="+", default=["off"], choices=["on", "off"],
+    ap.add_argument("--forecast", nargs="+", default=BASE["forecast"], choices=FORECASTS)
+    ap.add_argument("--releases", nargs="+", default=[BASE["releases"]], choices=["on", "off"],
                     help="recreational releases on the plant's calendar")
-    ap.add_argument("--window-days", nargs="+", type=int, default=[7])
-    ap.add_argument("--mu-scale", nargs="+", type=float, default=[1.0])
-    ap.add_argument("--storage-scale", nargs="+", type=float, default=[1.0])
+    ap.add_argument("--window-days", nargs="+", type=int, default=[BASE["window_days"]])
+    ap.add_argument("--mu-scale", nargs="+", type=float, default=[BASE["mu_scale"]])
+    ap.add_argument("--storage-scale", nargs="+", type=float, default=[BASE["storage_scale"]])
     ap.add_argument("--name", default="scratch", help="results file name; give one to keep a run")
     args = ap.parse_args()
 

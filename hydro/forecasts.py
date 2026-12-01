@@ -16,11 +16,10 @@ import numpy as np
 import pandas as pd
 
 from hydro.inputs import forecast_columns
-from hydro.settings import EST
+from hydro.settings import EST, PERSISTENCE_H
 from hydro.sources import nwm
 
 FORECASTS = ("perfect", "persistence", "nwm")
-PERSISTENCE_H = 24  # persistence averages this many hours before the forecast is made
 CFS_PER_CMS = 35.3147
 
 

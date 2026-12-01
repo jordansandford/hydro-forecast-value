@@ -16,9 +16,10 @@ price:
   node_id: 620                    # UN.WILDER 13.8WILD (name contains two spaces; filter by ID)
 
 station:
-  q_max_cfs: 11700                # NH 401 Tables C-2/C-3: max station generating capacity (actual)
-  capacity_mw: 35.6               # AW 2024. Energy per unit of water is capacity_mw / q_max_cfs
-                                  # (not checked against EIA-923; scales revenue only)
+  q_max_cfs: 10700                # maximum station discharge with all units running (PAD p. 2-32; VT 401 p. 44;
+                                  # FEIS p. 2-10 footnote). The FEIS text also gives an approximate 11,700
+  capacity_mw: 35.6               # authorized capacity, the generator nameplates 2 × 16.2 + 3.2 MW (FEIS §2.1).
+                                  # Energy per unit of water is capacity_mw / q_max_cfs
 
 reservoir:
   band_ft: [382.0, 384.5]         # current practice, VT 401 ¶73-75 (authorized 380.0-385.0)

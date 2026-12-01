@@ -4,7 +4,8 @@
 
 A price-taking reservoir hydro plant commits each day's hourly turbine schedule from a
 7-day look-ahead LP, solved on a rolling window against an inflow forecast. The schedule
-then plays out against actual inflow. Comparing revenue under persistence, the National Water
+then plays out against actual inflow and is settled as in the market: the schedule is paid the
+day-ahead price, and any deviation from it the real-time price. Comparing revenue under persistence, the National Water
 Model and perfect foresight measures what a better forecast is worth. The first test case is
 Wilder Dam (Connecticut River, NH/VT, ISO-NE).
 
@@ -26,7 +27,8 @@ Raw data is downloaded automatically the first time it is needed and stored in `
 (one file per USGS gauge and per ISO-NE price node). Later runs fetch only missing dates.
 
 - Flow: USGS Water Data API (`api.waterdata.usgs.gov/ogcapi/v0`), 15-min discharge
-- Prices: ISO-NE public day-ahead LMP reports, by node
+- Prices: ISO-NE public day-ahead and final real-time LMP reports, by node. The real-time reports
+  are complete from 2018-07-01, so a run settled at both prices cannot start before then
 - Forecasts: NOAA National Water Model medium-range forecasts from the public archive on Google
   Cloud, read with HTTP range requests (only the streamflow chunk of each file is downloaded)
 
@@ -43,14 +45,18 @@ python -m scripts.run config/wilder.yaml --start 2025-10-30 --end 2025-11-05 \
     --forecast perfect persistence nwm --releases on off
 python -m scripts.figures config/wilder.yaml hourly
 
-# base case: water years 2018-2026 in one run, perfect foresight vs persistence; then the loss
+# base case: water years 2019-2026 in one run, perfect foresight vs persistence; then the loss
 # by water year
-python -m scripts.run config/wilder.yaml --start 2017-10-01 --end 2026-09-30 --name base
+python -m scripts.run config/wilder.yaml --name base
 python -m scripts.figures config/wilder.yaml years --name base
 
 # one year; then the daily revenue gap
 python -m scripts.run config/wilder.yaml --start 2024-01-01 --end 2024-12-31
 python -m scripts.figures config/wilder.yaml daily
+
+# what the settlement rule is worth: the base beside the same run with every hour paid the
+# day-ahead price
+python -m scripts.run config/wilder.yaml --settlement two-settlement day-ahead --name settlement
 
 # sweeps: any list-valued flag is crossed with the others
 python -m scripts.run config/wilder.yaml --start 2025-10-30 --end 2025-11-05 --releases on \

@@ -2,7 +2,8 @@
 
 Each day at midnight: forecast inflow for the window, solve the window LP, commit day 1's
 hourly schedule, play it against actual inflow (deviating only to stay within the pond
-range), settle at the day-ahead price, and start the next day from the realized pond level.
+range), settle it, and start the next day from the realized pond level. Two-settlement pays
+the schedule the day-ahead price and the deviation from it the real-time price.
 
 Rule hierarchy: the pond range and minimum flow are hard; the ramp limit gives way when it
 conflicts with them. In the real-time step, forced deviations ignore the ramp. At the day
@@ -17,14 +18,24 @@ import numpy as np
 import pandas as pd
 
 from hydro.forecasts import inflow_forecast
+from hydro.inputs import build_inputs
 from hydro.model import InfeasibleWindow, solve_window
 from hydro.plant import CFS_H_PER_AF
-from hydro.settings import COMMIT_H, MU_LOOKBACK_DAYS
+from hydro.settings import COMMIT_H, MU_LOOKBACK_DAYS, PERSISTENCE_H
 
 TOL = 1e-6  # cfs·h beyond a pond limit before the real-time step deviates
 CHECK_TOL = 1e-3  # cfs or cfs·h by which a realized schedule may miss a hard rule (solver precision)
 # The columns that identify a case in a results table.
-SETTINGS = ["plant", "start", "end", "forecast", "window_days", "releases", "mu_scale", "storage_scale"]
+SETTINGS = ["plant", "start", "end", "forecast", "window_days", "releases", "mu_scale", "storage_scale", "settlement"]
+SETTLEMENTS = ("two-settlement", "day-ahead")
+
+
+def inputs_for_run(plant, start, end, window_days):
+    """The inputs a run over [start, end] needs: from far enough before it for the first day's water
+    value (MU_LOOKBACK_DAYS of prices) and persistence forecast (PERSISTENCE_H of inflow), to
+    window_days after it for the last day's look-ahead."""
+    before = max(pd.Timedelta(days=MU_LOOKBACK_DAYS), pd.Timedelta(hours=PERSISTENCE_H))
+    return build_inputs(plant, (pd.Timestamp(start) - before).normalize(), pd.Timestamp(end) + pd.Timedelta(days=window_days))
 
 
 def release_schedule(plant, index):
@@ -90,14 +101,23 @@ def realize_day(plant, q_plan, s_plan, inflow, v0, release_flow=None):
     return {"q": q, "s": s, "v": v, "forced": forced, "release_short": release_short}
 
 
-def run_rolling(plant, inputs, start, end, forecast, window_days, releases, mu_scale, solver="highs"):
+def two_settlement_revenue(plant, lmp_da, lmp_rt, q_plan, q):
+    """Revenue per hour ($): the committed schedule is paid the day-ahead price, and the difference
+    between actual and scheduled generation is paid, or bought back, at the real-time price."""
+    eta = plant["model"]["eta"]
+    return lmp_da * eta * q_plan + lmp_rt * eta * (q - q_plan)
+
+
+def run_rolling(plant, inputs, start, end, forecast, window_days, releases, mu_scale, settlement, solver="highs"):
     """Simulate daily rolling operation from `start` to `end` (inclusive days).
 
-    inputs must extend window_days beyond `end` (for the look-ahead) and a full year of prices
-    before `start` (for the water value). mu_scale multiplies μ in the solves only.
+    inputs are those of inputs_for_run, for the longest window run on them. mu_scale multiplies μ in the solves only. settlement is
+    one of SETTLEMENTS; two-settlement needs real-time prices for every simulated day.
 
     Outputs: (hourly table of the committed and realized schedule, log with one row per daily solve)
     """
+    if settlement not in SETTLEMENTS:
+        raise ValueError(f"unknown settlement {settlement!r}; use one of {SETTLEMENTS}")
     p = plant["model"]
     H = 24 * window_days
     release_all = release_schedule(plant, inputs.index) if releases else pd.Series(0.0, index=inputs.index)
@@ -110,6 +130,8 @@ def run_rolling(plant, inputs, start, end, forecast, window_days, releases, mu_s
         window = inputs.loc[t0: t0 + pd.Timedelta(hours=H - 1)]
         if len(window) != H or window[["lmp_da", "inflow"]].isna().any().any():
             raise ValueError(f"incomplete data for the window starting {t0.date()}")
+        if settlement == "two-settlement" and window["lmp_rt"].iloc[today].isna().any():
+            raise ValueError(f"no real-time prices to settle {t0.date()}")
         inflow_fc = inflow_forecast(plant, inputs, t0, H, forecast)
         release_flow = release_all.loc[window.index].to_numpy()
         mu = mu_scale * water_value(plant, inputs, t0)
@@ -122,7 +144,8 @@ def run_rolling(plant, inputs, start, end, forecast, window_days, releases, mu_s
         inflow = window["inflow"].to_numpy()[today]
         realized = realize_day(plant, plan["q"][today], plan["s"][today], inflow, v0, release_flow[today])
         hourly.append(pd.DataFrame({
-            "lmp_da": window["lmp_da"].to_numpy()[today], "inflow": inflow,
+            "lmp_da": window["lmp_da"].to_numpy()[today], "lmp_rt": window["lmp_rt"].to_numpy()[today],
+            "inflow": inflow,
             "inflow_fc": inflow_fc[today], "release_flow": release_flow[today],
             "q_plan": plan["q"][today], "s_plan": plan["s"][today],
             "q": realized["q"], "s": realized["s"], "v": realized["v"],
@@ -136,7 +159,10 @@ def run_rolling(plant, inputs, start, end, forecast, window_days, releases, mu_s
     out = pd.concat(hourly)
     out.index.name = "t"
     out["elev_ft"] = plant["reservoir"]["band_ft"][0] + out["v"] / p["cfs_h_per_ft"]
-    out["revenue"] = out["lmp_da"] * p["eta"] * out["q"]
+    if settlement == "two-settlement":
+        out["revenue"] = two_settlement_revenue(plant, out["lmp_da"], out["lmp_rt"], out["q_plan"], out["q"])
+    else:
+        out["revenue"] = out["lmp_da"] * p["eta"] * out["q"]
     assert_hard_rules(plant, out)
     return out, pd.DataFrame(log)
 
@@ -161,13 +187,13 @@ def assert_hard_rules(plant, hourly):
             raise RuntimeError(f"{rule} by {amount.max():.4g} (cfs or cfs·h) at {amount.idxmax()}")
 
 
-def run_case(plant, inputs, start, end, forecast, window_days, releases, mu_scale):
+def run_case(plant, inputs, start, end, forecast, window_days, releases, mu_scale, settlement):
     """Simulate one case from `start` to `end` (inclusive days) and summarize it.
 
     Outputs: (row, hourly). row holds the case's SETTINGS, its period totals and its solve statistics.
     """
     t_start = time.time()
-    hourly, log = run_rolling(plant, inputs, start, end, forecast, window_days, releases, mu_scale)
+    hourly, log = run_rolling(plant, inputs, start, end, forecast, window_days, releases, mu_scale, settlement)
     row = {
         "plant": plant["name"],
         "start": str(pd.Timestamp(start).date()),
@@ -177,6 +203,7 @@ def run_case(plant, inputs, start, end, forecast, window_days, releases, mu_scal
         "releases": releases,
         "mu_scale": mu_scale,
         "storage_scale": plant["model"]["storage_scale"],
+        "settlement": settlement,
         **period_metrics(plant, inputs, hourly),
         "ramp_waived_days": int(log["ramp_waived"].sum()),
         "solves": len(log),

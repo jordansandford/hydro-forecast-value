@@ -8,14 +8,15 @@ For Wilder: I = Wells River (lag 8 h, known) + k × White River (forecast).
 
 import pandas as pd
 
-from hydro.settings import MAX_GAP_H, STORM_DAYS_AFTER, STORM_DAYS_BEFORE, STORM_RISE_QUANTILE
+from hydro.settings import MAX_GAP_H, STORM_DAYS_AFTER, STORM_DAYS_BEFORE, STORM_RECORD, STORM_RISE_QUANTILE
 from hydro.sources import isone, usgs
 
 
 def build_inputs(plant, start, end):
     """Hourly input table for one plant over [start, end], on a naive fixed-EST index.
 
-    Columns: lmp_da ($/MWh); one per inflow component, scaled and lagged (cfs); inflow, their sum;
+    Columns: lmp_da and lmp_rt, the day-ahead and real-time price ($/MWh; lmp_rt is empty before
+    isone.FIRST_DAY["rt"]); one per inflow component, scaled and lagged (cfs); inflow, their sum;
     outflow_obs from the validation gauges, if configured; approved, True if every gauge value
     used in the row is USGS-approved.
     """
@@ -24,7 +25,14 @@ def build_inputs(plant, start, end):
     sites = {c["site"] for c in comps} | {v["site"] for v in validation}
     gauges = {s: load_gauge(s, start, end) for s in sites}
 
-    df = pd.DataFrame({"lmp_da": isone.get_lmp(plant["price"]["node_id"], start, end)})
+    node = plant["price"]["node_id"]
+    df = pd.DataFrame({"lmp_da": isone.get_lmp(node, start, end)})
+    # Real-time prices settle a run; only day-ahead prices are needed for μ's year of history before it.
+    rt_start = max(pd.Timestamp(start), pd.Timestamp(isone.FIRST_DAY["rt"]))
+    if rt_start <= pd.Timestamp(end):
+        df["lmp_rt"] = isone.get_lmp(node, rt_start, end, market="rt").reindex(df.index)
+    else:
+        df["lmp_rt"] = float("nan")
     approved = pd.Series(True, index=df.index)
     for c in comps:
         g = gauges[c["site"]]
@@ -39,7 +47,7 @@ def build_inputs(plant, start, end):
     df["inflow"] = df[[c["name"] for c in comps]].sum(axis=1, min_count=len(comps))
     df["approved"] = approved
 
-    cols = ["lmp_da", *[c["name"] for c in comps], "inflow"] + (["outflow_obs"] if validation else []) + ["approved"]
+    cols = ["lmp_da", "lmp_rt", *[c["name"] for c in comps], "inflow"] + (["outflow_obs"] if validation else []) + ["approved"]
     df = df.loc[str(start):str(end), cols]
     df.index.name = "t"
     return df
@@ -55,15 +63,21 @@ def water_year(index):
     return index.year + (index.month >= 10)
 
 
-def storm_days(plant, inputs):
-    """True for each day in a storm window, judged on natural inflow alone.
+def natural_rise(plant, inputs):
+    """Change from the day before in the daily mean of the forecast components (cfs)."""
+    return inputs[forecast_columns(plant)].sum(axis=1).resample("D").mean().diff()
 
-    A storm day is one whose daily mean of the forecast components rises from the day before by
-    more than the STORM_RISE_QUANTILE of such rises over the record. Its window runs from STORM_DAYS_BEFORE
-    days earlier, when foresight can still make room, to STORM_DAYS_AFTER days later.
+
+def storm_days(plant, inputs):
+    """True for each day of `inputs` in a storm window, judged on natural inflow alone.
+
+    A storm day is one whose natural inflow rises from the day before by more than the
+    STORM_RISE_QUANTILE of the rises on the days of STORM_RECORD. Its window runs from
+    STORM_DAYS_BEFORE days earlier, when foresight can still make room, to STORM_DAYS_AFTER days later.
     """
-    rise = inputs[forecast_columns(plant)].sum(axis=1).resample("D").mean().diff()
-    storm = rise > rise.quantile(STORM_RISE_QUANTILE)
+    first, last = STORM_RECORD
+    record = build_inputs(plant, pd.Timestamp(first) - pd.Timedelta(days=1), last)  # a day early, for the first rise
+    storm = natural_rise(plant, inputs) > natural_rise(plant, record).loc[first:last].quantile(STORM_RISE_QUANTILE)
     shifts = range(-STORM_DAYS_BEFORE, STORM_DAYS_AFTER + 1)
     return pd.concat([storm.shift(k, fill_value=False) for k in shifts], axis=1).any(axis=1)
 

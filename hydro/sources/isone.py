@@ -18,8 +18,10 @@ from hydro.settings import EST, HEADERS, RAW
 
 URLS = {
     "da": "https://www.iso-ne.com/histRpts/da-lmp/WW_DALMP_ISO_{d}.csv",
-    "rt": "https://www.iso-ne.com/histRpts/rt-lmp/lmp_rt_final_{d}.csv",  # not yet tested
+    "rt": "https://www.iso-ne.com/histRpts/rt-lmp/lmp_rt_final_{d}.csv",
 }
+# The first day each report is complete. ISO-NE keeps only scattered final real-time files before it.
+FIRST_DAY = {"da": "2016-01-01", "rt": "2018-07-01"}
 COLUMNS = ["date", "he", "node_id", "lmp"]
 
 
@@ -28,6 +30,8 @@ def get_lmp(node_id, start, end, market="da", raw_dir=RAW / "isone", threads=3):
 
     Outputs: Series on a naive fixed-EST hour-beginning index ($/MWh).
     """
+    if pd.Timestamp(start) < pd.Timestamp(FIRST_DAY[market]):
+        raise ValueError(f"ISO-NE has no complete {market} price files before {FIRST_DAY[market]}")
     path = raw_dir / f"{market}_{node_id}.csv"
     have = set(load_raw(path)["date"]) if path.exists() else set()
     days = [d for d in pd.date_range(start, end, freq="D") if d.strftime("%Y%m%d") not in have]

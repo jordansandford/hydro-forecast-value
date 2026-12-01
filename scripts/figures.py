@@ -15,10 +15,10 @@ import pandas as pd
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 
-from hydro.inputs import build_inputs, forecast_columns, storm_days, water_year
+from hydro.inputs import forecast_columns, storm_days, water_year
 from hydro.plant import load_plant
-from hydro.settings import RECORD_END, RECORD_START, RESULTS
-from hydro.simulate import SETTINGS, daily_adjusted_revenue, period_metrics
+from hydro.settings import RESULTS
+from hydro.simulate import SETTINGS, daily_adjusted_revenue, inputs_for_run, period_metrics
 
 BLUE, ORANGE, AQUA = "#2a78d6", "#eb6834", "#1baf7a"
 DARK, GRID, SHADE = "#52514e", "#8a8984", "#e6e5e1"
@@ -43,7 +43,7 @@ def main():
         raise SystemExit("the run has no perfect-foresight case to compare against")
 
     plant = load_plant(args.config, table["storage_scale"].iloc[0])
-    inputs = build_inputs(plant, RECORD_START, RECORD_END)
+    inputs = inputs_for_run(plant, table["start"].iloc[0], table["end"].iloc[0], table["window_days"].max())
     draw, suffix = FIGURES[args.figure]
     path = RESULTS / f"{args.name}_{args.figure}{suffix}"
     draw(plant, inputs, runs, path)

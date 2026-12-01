@@ -11,7 +11,7 @@ import pandas as pd
 
 from hydro.inputs import build_inputs, forecast_columns, water_year
 from hydro.plant import load_plant
-from hydro.settings import RECORD_END, RECORD_START, RESULTS
+from hydro.settings import BASE, RESULTS
 
 BLUE, ORANGE, GRAY = "#2a78d6", "#eb6834", "#8a8984"
 
@@ -26,8 +26,8 @@ SPACING_D = 10                        # keep candidates at least this many days 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("config")
-    ap.add_argument("--start", default=RECORD_START)
-    ap.add_argument("--end", default=RECORD_END)
+    ap.add_argument("--start", default=BASE["start"])
+    ap.add_argument("--end", default=BASE["end"])
     args = ap.parse_args()
     plant = load_plant(args.config)
     RESULTS.mkdir(exist_ok=True)

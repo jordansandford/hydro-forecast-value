@@ -7,7 +7,7 @@ Usage (from the repo root):
 import numpy as np
 
 from hydro.model import solve_window
-from hydro.simulate import realize_day
+from hydro.simulate import realize_day, two_settlement_revenue
 
 
 def tiny_plant(**overrides):
@@ -81,6 +81,12 @@ def main():
     #     but actual inflow is 3 and f_min 2, so the floor is min(2, 3) = 2. Pond 5 -> 6 -> 7.
     a = realize_day(tiny_plant(f_min=2), [1, 1], [0, 0], [3, 3], v0=5)
     results += [check("realize min flow q", a["q"], [2, 2]), check("realize min flow v", a["v"], [6, 7])]
+
+    # 11. Two-settlement revenue: schedule [0, 5] at day-ahead prices [10, 20], actual [3, 4] at
+    #     real-time prices [4, 30]. Hour 1: nothing sold ahead, 3 extra at 4 = 12. Hour 2: 5 sold
+    #     ahead at 20 = 100, 1 bought back at 30 -> 70.
+    revenue = two_settlement_revenue(tiny_plant(), np.array([10, 20]), np.array([4, 30]), np.array([0, 5]), np.array([3, 4]))
+    results += [check("two-settlement revenue", revenue, [12, 70])]
 
     print(f"\n\t{sum(results)}/{len(results)} checks passed")
     if not all(results):

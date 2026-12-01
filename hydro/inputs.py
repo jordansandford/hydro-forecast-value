@@ -10,7 +10,8 @@ import pandas as pd
 
 from hydro.sources import isone, usgs
 
-MAX_GAP_H = 6  # interpolate gauge gaps up to this many hours; longer gaps stay NaN
+MAX_GAP_H = 12  # gauge gaps up to this long are interpolated (USGS estimates for iced periods
+                # come up to 12 h apart); longer gaps stay NaN
 
 
 def build_inputs(plant, start, end):
@@ -54,5 +55,7 @@ def forecast_columns(plant):
 def load_gauge(site, start, end):
     """Hourly gauge table (cfs, approved) with short gaps interpolated; downloads if needed."""
     h = usgs.to_hourly(usgs.get_flow(site, start, end))
-    h["cfs"] = h["cfs"].interpolate(limit=MAX_GAP_H, limit_area="inside")
+    gap = h["cfs"].isna()
+    gap_h = gap.groupby((~gap).cumsum()).transform("sum")  # length of the gap each hour is in
+    h["cfs"] = h["cfs"].interpolate(limit_area="inside").mask(gap & (gap_h > MAX_GAP_H))
     return h

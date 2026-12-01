@@ -85,12 +85,17 @@ def to_hourly(raw):
 
     Each operating day starts at local midnight (America/New_York). Its rows, in order
     (HE 01, 02, 02X, 03, ...), are consecutive elapsed hours from that midnight, which
-    handles 23-, 24- and 25-hour DST days without special cases.
+    handles 23-, 24- and 25-hour DST days without special cases. A day with a row missing
+    would shift its later hours, so the row count is checked against the day's length.
     """
     df = raw.copy()
     df["order"] = df["he"].str[:2].astype(int) + df["he"].str.endswith("X") * 0.5
     df = df.sort_values(["date", "order"]).drop_duplicates(["date", "he"])
     midnight = pd.to_datetime(df["date"]).dt.tz_localize("America/New_York")
+    day_hours = ((midnight + pd.DateOffset(days=1)) - midnight) / pd.Timedelta(hours=1)
+    wrong = df.groupby("date")["he"].transform("size") != day_hours
+    if wrong.any():
+        raise ValueError(f"ISO-NE day {df.loc[wrong, 'date'].iloc[0]} does not have one price row per hour")
     elapsed = df.groupby("date").cumcount()
     t = (midnight + pd.to_timedelta(elapsed, unit="h")).dt.tz_convert(EST).dt.tz_localize(None)
     s = pd.Series(df["lmp"].to_numpy(), index=pd.DatetimeIndex(t), name="lmp").sort_index()

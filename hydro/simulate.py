@@ -43,6 +43,8 @@ def release_schedule(plant, index):
 def water_value(plant, inputs, t0):
     """μ ($/cfs·h): η × mean day-ahead LMP over the year before t0 (past prices only)."""
     past = inputs.loc[t0 - pd.Timedelta(days=MU_LOOKBACK_DAYS): t0 - pd.Timedelta(hours=1), "lmp_da"]
+    if past.count() < 24 * MU_LOOKBACK_DAYS:
+        raise ValueError(f"the water value at {t0} needs {MU_LOOKBACK_DAYS} days of prices before it")
     return plant["model"]["eta"] * past.mean()
 
 
@@ -92,8 +94,8 @@ def realize_day(plant, q_plan, s_plan, inflow, v0, release_flow=None):
 def run_rolling(plant, inputs, start, end, forecast, window_days=7, releases=True, mu_scale=1.0, solver="highs"):
     """Simulate daily rolling operation from `start` to `end` (inclusive days).
 
-    inputs must extend window_days beyond `end` (for the look-ahead) and a year before `start`
-    (for the water value). mu_scale multiplies μ in the solves only.
+    inputs must extend window_days beyond `end` (for the look-ahead) and a full year of prices
+    before `start` (for the water value). mu_scale multiplies μ in the solves only.
 
     Outputs: (hourly table of the committed and realized schedule, log with one row per daily solve)
     """

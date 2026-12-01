@@ -74,6 +74,11 @@ def summarize(inputs, forecast_cols):
     summer = ok & inputs.index.month.isin(SEASON)
     share_s = inputs.loc[summer, "forecastable"].mean() / inputs.loc[summer, "inflow"].mean()
     print(f"\tforecast share of inflow ({'+'.join(forecast_cols)}): all {share:.1%}, Jun-Oct {share_s:.1%}")
+    print("\thours without data by water year (Oct-Sep, named for the year it ends in):")
+    for year, g in inputs.groupby(inputs.index.year + (inputs.index.month >= 10)):
+        gap = g["inflow"].isna()
+        longest = gap.groupby((~gap).cumsum()).sum().max()
+        print(f"\t  {year}: inflow {gap.sum():,} (longest gap {longest:,} h), price {g['lmp_da'].isna().sum():,}")
 
 
 def fitted_scale(inputs, plant, name):

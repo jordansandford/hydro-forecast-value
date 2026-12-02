@@ -82,6 +82,23 @@ def main():
     a = realize_day(tiny_plant(f_min=2), [1, 1], [0, 0], [3, 3], v0=5)
     results += [check("realize min flow q", a["q"], [2, 2]), check("realize min flow v", a["v"], [6, 7])]
 
+    # 10b. Real-time step, a planned spill the pond has room for: the plan empties 4 units by spill in
+    #      hour 1 (worth the same to it as holding them when it expects to spill later anyway). Pond
+    #      at 6 of 10, inflow 5/h, q = 5: everything fits, so nothing spills and no hour is forced.
+    a = realize_day(tiny_plant(), [5, 5], [4, 0], [5, 5], v0=6)
+    results += [check("realize spill with room s", a["s"], [0, 0]), check("realize spill with room v", a["v"], [6, 6]),
+                check("realize spill with room forced hours", a["forced"].sum(), 0)]
+
+    # 10c. Real-time step, less water than the plan expected: pond full, q = 5, and the plan spills
+    #      3/h on a forecast of 8. Inflow is 6, so only 1/h does not fit: s = [1, 1], pond stays full.
+    a = realize_day(tiny_plant(), [5, 5], [3, 3], [6, 6], v0=10)
+    results += [check("realize spill excess s", a["s"], [1, 1]), check("realize spill excess v", a["v"], [10, 10])]
+
+    # 10d. Real-time step, a spill the minimum flow needs is kept: f_min 2, the plan meets it by
+    #      spill with the turbines off, inflow 3, pond at 5 with room. s = [2, 2], pond 5 -> 6 -> 7.
+    a = realize_day(tiny_plant(f_min=2), [0, 0], [2, 2], [3, 3], v0=5)
+    results += [check("realize spill for min flow s", a["s"], [2, 2]), check("realize spill for min flow v", a["v"], [6, 7])]
+
     # 11. Two-settlement revenue: schedule [0, 5] at day-ahead prices [10, 20], actual [3, 4] at
     #     real-time prices [4, 30]. Hour 1: nothing sold ahead, 3 extra at 4 = 12. Hour 2: 5 sold
     #     ahead at 20 = 100, 1 bought back at 30 -> 70.

@@ -2,7 +2,8 @@
 
 For each day: forecast inflow for the window, solve the window LP, commit day 1's hourly
 schedule, play it against actual inflow (deviating only to stay within the pond
-range), settle it, and start the next day from the realized pond level. Two-settlement pays
+range, and spilling only what the pond cannot hold), settle it, and start the next day from
+the realized pond level. Two-settlement pays
 the schedule the day-ahead price and the deviation from it the real-time price. The schedule
 is fixed lead_h hours before the day starts, on the forecast made then and the pond level
 projected then; at midnight, with the pond level measured, when lead_h is 0.
@@ -64,42 +65,45 @@ def water_value(plant, inputs, t0):
 def realize_day(plant, q_plan, s_plan, inflow, v0, release_flow=None):
     """Play a committed schedule against actual inflow, hour by hour.
 
-    Follows the plan unless a hard rule would be broken:
+    Follows the planned turbine flow unless a hard rule would be broken:
       below min(F_min, inflow) -> raise turbine flow to it (the plan's floor used forecast inflow)
       pond too full            -> raise turbine flow up to capacity, then spill the rest
       pond too empty           -> cut spill, then turbine flow, down to min(F_min, inflow)
     The ramp limit is not enforced on these forced deviations.
 
-    Outputs: dict of arrays q, s, v (end-of-hour storage), forced (bool) and release_short
-             (cfs below the required release, after deviations)
+    A planned spill is carried out only for water the pond cannot hold, or that the minimum or
+    release flow needs. Spill is not sold, so nothing commits the plant to it: a plan made on a
+    forecast above turbine capacity spills water that the gates would never pass if it did not arrive.
+
+    Outputs: dict of arrays q, s, v (end-of-hour storage), forced (True where turbine flow left the
+             plan) and release_short (cfs below the required release, after deviations)
     """
     p = plant["model"]
     H = len(inflow)
     release = np.zeros(H) if release_flow is None else np.asarray(release_flow, float)
     q, s, v = np.array(q_plan, float), np.array(s_plan, float), np.zeros(H)
-    forced = np.zeros(H, bool)
     v_prev = v0
     for t in range(H):
         floor = min(p["f_min"], inflow[t])
+        will_not_fit = v_prev + inflow[t] - q[t] - p["v_max"]
+        s[t] = min(s[t], max(will_not_fit, max(floor, release[t]) - q[t], 0.0))
         if q[t] + s[t] < floor - TOL:
             q[t] = floor - s[t]
-            forced[t] = True
         vt = v_prev + inflow[t] - q[t] - s[t]
         if vt > p["v_max"] + TOL:
             extra = vt - p["v_max"]
             add_q = min(extra, p["q_max"] - q[t])
             q[t] += add_q
             s[t] += extra - add_q
-            forced[t] = True
         elif vt < p["v_min"] - TOL:
             short = p["v_min"] - vt
             cut = max(0.0, min(short, q[t] + s[t] - floor))
             cut_s = min(cut, s[t])
             s[t] -= cut_s
             q[t] -= cut - cut_s
-            forced[t] = True
         v[t] = v_prev + inflow[t] - q[t] - s[t]
         v_prev = v[t]
+    forced = np.abs(q - np.asarray(q_plan, float)) > TOL
     release_short = np.maximum(release - (q + s), 0)
     return {"q": q, "s": s, "v": v, "forced": forced, "release_short": release_short}
 
@@ -198,10 +202,13 @@ def run_rolling(plant, inputs, start, end, forecast, window_days, releases, mu_s
 
 def assert_hard_rules(plant, hourly):
     """Stop the run if the realized schedule breaks water balance, the pond range, the turbine and
-    spill bounds, or minimum flow. The ramp limit is not checked: it gives way to the others."""
+    spill bounds, or minimum flow, or spills from a pond with room beyond what the minimum or
+    release flow needs. The ramp limit is not checked: it gives way to the others."""
     p = plant["model"]
     outflow = hourly["q"] + hourly["s"]
     v_before = hourly["v"].shift(1, fill_value=p["v_start"])
+    required = np.maximum(np.minimum(p["f_min"], hourly["inflow"]), hourly["release_flow"])
+    has_room = hourly["v"] < p["v_max"] - CHECK_TOL
     broken_by = {
         "water balance": (hourly["v"] - (v_before + hourly["inflow"] - outflow)).abs(),
         "pond below its range": p["v_min"] - hourly["v"],
@@ -210,6 +217,7 @@ def assert_hard_rules(plant, hourly):
         "turbine flow above capacity": hourly["q"] - p["q_max"],
         "spill below zero": -hourly["s"],
         "outflow below minimum flow": np.minimum(p["f_min"], hourly["inflow"]) - outflow,
+        "spill from a pond with room": np.minimum(hourly["s"], outflow - required).where(has_room, 0.0),
     }
     for rule, amount in broken_by.items():
         if amount.max() > CHECK_TOL:

@@ -1,11 +1,13 @@
-"""Sense checks on the window LP and the real-time step, on cases small enough to solve by hand.
+"""Sense checks on the window LP, the real-time step and the forecasts, on cases small enough to solve by hand.
 
 Usage (from the repo root):
     python -m scripts.check_model
 """
 
 import numpy as np
+import pandas as pd
 
+from hydro.forecasts import inflow_forecast
 from hydro.model import solve_window
 from hydro.simulate import projected_start, realize_day, two_settlement_revenue
 
@@ -110,6 +112,17 @@ def main():
     #     5 + 4 - 1 = 8, then 8 + 4 - 1 = 11 > 10, so the turbines take 1 more -> pond 10, turbine flow 2.
     day_before = {"v0": 5.0, "v": np.full(24, 5.0), "q_plan": np.ones(24), "s_plan": np.zeros(24), "release_flow": np.zeros(24)}
     results += [check("projected start", projected_start(tiny_plant(), day_before, np.array([4.0, 4.0]), lead_h=2), [10, 2])]
+
+    # 13. Persistence on a gauge 2 h upstream, beside one at the dam, both forecast. The upstream
+    #     component rises by 1 an hour (its value is the hour number), the other holds 10. Forecast
+    #     made at hour 30 for 4 hours: hours 30 and 31 were already read upstream (30, 31); after them
+    #     the mean of the latest 24 readings, arrivals 8..31 = 19.5. With the 10: [40, 41, 29.5, 29.5].
+    hours = pd.date_range("2024-01-01", periods=40, freq="h")
+    flows = pd.DataFrame({"upstream": np.arange(40.0), "local": 10.0}, index=hours)
+    two_rivers = {"inflow": {"components": [{"name": "upstream", "lag_h": 2, "forecast": True},
+                                            {"name": "local", "lag_h": 0, "forecast": True}]}}
+    results += [check("persistence upstream gauge", inflow_forecast(two_rivers, flows, hours[30], 4, "persistence"),
+                      [40, 41, 29.5, 29.5])]
 
     print(f"\n\t{sum(results)}/{len(results)} checks passed")
     if not all(results):

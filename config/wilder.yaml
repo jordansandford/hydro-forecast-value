@@ -7,6 +7,7 @@
 #   AW 2024 = American Whitewater et al. comments to FERC (2024-05-13)
 #   PAD     = TransCanada Hydro Northeast, Wilder Pre-Application Document (2012-10-30)
 #   USGS    = drainage areas from the USGS site records
+#   FMF     = Fifteen Mile Falls (P-2077) LIHI recertification application (2022)
 
 name: wilder
 ferc_project: P-1892
@@ -33,12 +34,20 @@ flows:
 inflow:
   # Inflow = sum of components, each a USGS gauge × scale, shifted by lag_h.
   # forecast: true -> forecast (persistence / NWM / perfect); false -> treated as known.
+  # less: components taken out of this one (its gauge measures their water too).
   components:
-    - name: regulated             # CT at Wells River: below Fifteen Mile Falls (same owner)
+    - name: regulated             # CT at Wells River less the Passumpsic: below Fifteen Mile Falls (same owner)
       site: "01138500"
       lag_h: 8                    # McIndoes -> Wilder travel time (AW 2024; VT 401). Not verifiable from data
       scale: 1.0
       forecast: false
+      less: [passumpsic]
+    - name: passumpsic            # Passumpsic River at Passumpsic: joins above McIndoes, which cannot store it
+      site: "01135500"
+      lag_h: 14                   # 8 h as above + 6 h to the Wells River gauge (best fit, scripts/check_inputs.py)
+      scale: 1.3                  # the licence's proration of this gauge as McIndoes inflow (FMF)
+      forecast: true
+      nwm_feature_id: 4572379     # NWM reach at USGS 01135500 (NWPS gauge PASV1 crosswalk)
     - name: natural               # White River at West Hartford: unregulated proxy for the
       site: "01144000"            # ~731 mi² ungauged local area
       lag_h: 0

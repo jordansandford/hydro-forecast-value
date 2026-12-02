@@ -9,13 +9,14 @@ import argparse
 import matplotlib.pyplot as plt
 import pandas as pd
 
-from hydro.inputs import build_inputs, forecast_columns, water_year
+from hydro.inputs import build_inputs, forecast_columns, load_gauge, water_year
 from hydro.plant import load_plant
 from hydro.settings import BASE, RESULTS
 
 BLUE, ORANGE, GRAY = "#2a78d6", "#eb6834", "#8a8984"
 
 SEASON = range(6, 11)                 # Jun-Oct, for the summer forecast-share statistic
+ALIGN_LAGS_H = range(0, 25)           # shifts tried when lining up a gauge with the one it is taken out of
 
 # Storm screen: candidate storm weeks in the forecast part of inflow
 STORM_MONTHS = range(5, 12)           # May-Nov (avoids ice and most snowmelt)
@@ -36,8 +37,10 @@ def main():
     forecast_cols = forecast_columns(plant)
     inputs["forecastable"] = inputs[forecast_cols].sum(axis=1)
     summarize(inputs, forecast_cols)
+    taken_out = {name for c in plant["inflow"]["components"] for name in c.get("less", [])}
+    report_taken_out(plant, inputs, args.start, args.end)
     for c in plant["inflow"]["components"]:
-        if c["forecast"]:
+        if c["forecast"] and c["name"] not in taken_out:  # a component taken out of another does not move the total
             print(f"\tscale of {c['name']}: {fitted_scale(inputs, plant, c['name']):.4f} balances volumes, config {c['scale']}")
             print("\t  by water year: " + ", ".join(f"{year} {fitted_scale(g, plant, c['name']):.2f}"
                                                     for year, g in inputs.groupby(water_year(inputs.index))))
@@ -74,6 +77,26 @@ def summarize(inputs, forecast_cols):
         gap = g["inflow"].isna()
         longest = gap.groupby((~gap).cumsum()).sum().max()
         print(f"\t  {year}: inflow {gap.sum():,} (longest gap {longest:,} h), price {g['lmp_da'].isna().sum():,}")
+
+
+def report_taken_out(plant, inputs, start, end):
+    """For each component taken out of another: the shift at which the two gauges line up best on its
+    high-flow hours, beside the config's, and how often what is left of the other falls below zero."""
+    by_name = {c["name"]: c for c in plant["inflow"]["components"]}
+    for parent in plant["inflow"]["components"]:
+        for name in parent.get("less", []):
+            c = by_name[name]
+            whole, part = load_gauge(parent["site"], start, end)["cfs"], load_gauge(c["site"], start, end)["cfs"]
+            high = part > part.quantile(0.9)
+            corr = {h: whole[high.shift(h, fill_value=False)].corr(part.shift(h)[high.shift(h, fill_value=False)])
+                    for h in ALIGN_LAGS_H}
+            best = max(corr, key=corr.get)
+            used = c["lag_h"] - parent["lag_h"]
+            left = inputs[parent["name"]].dropna()
+            print(f"\t{name} taken out of {parent['name']}: gauges line up best {best} h apart (r {corr[best]:.3f}); "
+                  f"config {used} h (r {corr[used]:.3f})")
+            print(f"\t  {parent['name']} after it: below zero in {(left < 0).mean():.2%} of hours, lowest {left.min():,.0f} cfs; "
+                  f"{name} is {inputs[name].mean() / (inputs[name].mean() + left.mean()):.0%} of the gauge's mean flow")
 
 
 def fitted_scale(inputs, plant, name):

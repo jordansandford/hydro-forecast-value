@@ -72,8 +72,7 @@ def realize_day(plant, q_plan, s_plan, inflow, v0, release_flow=None):
     The ramp limit is not enforced on these forced deviations.
 
     A planned spill is carried out only for water the pond cannot hold, or that the minimum or
-    release flow needs. Spill is not sold, so nothing commits the plant to it: a plan made on a
-    forecast above turbine capacity spills water that the gates would never pass if it did not arrive.
+    release flow needs: spill is not sold, so nothing commits the plant to it.
 
     Outputs: dict of arrays q, s, v (end-of-hour storage), forced (True where turbine flow left the
              plan) and release_short (cfs below the required release, after deviations)

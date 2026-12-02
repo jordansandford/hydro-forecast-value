@@ -3,7 +3,8 @@
 Inflow is a sum of components from the plant config:
     I_t = Σ_c scale_c × gauge_c(t − lag_c)
 Components marked forecast: true are the part a forecast must predict; the rest are known.
-For Wilder: I = Wells River (lag 8 h, known) + k × White River (forecast).
+A component listed under another's `less` is taken out of it: both gauges measure that water.
+For Wilder: I = (Wells River − 1.3 × Passumpsic), known, + 1.3 × Passumpsic + k × White River, forecast.
 """
 
 import pandas as pd
@@ -16,7 +17,8 @@ def build_inputs(plant, start, end):
     """Hourly input table for one plant over [start, end], on a naive fixed-EST index.
 
     Columns: lmp_da and lmp_rt, the day-ahead and real-time price ($/MWh; lmp_rt is empty before
-    isone.FIRST_DAY["rt"]); one per inflow component, scaled and lagged (cfs); inflow, their sum;
+    isone.FIRST_DAY["rt"]); one per inflow component, scaled, lagged and net of the components
+    taken out of it (cfs); inflow, their sum;
     outflow_obs from the validation gauges, if configured; approved, True if every gauge value
     used in the row is USGS-approved.
     """
@@ -38,6 +40,10 @@ def build_inputs(plant, start, end):
         g = gauges[c["site"]]
         df[c["name"]] = c["scale"] * g["cfs"].shift(c["lag_h"]).reindex(df.index)
         approved &= g["approved"].shift(c["lag_h"], fill_value=False).reindex(df.index, fill_value=False)
+    for c in comps:
+        for name in c.get("less", []):
+            df[name] = df[name].fillna(0.0)  # in a gap of its own gauge the water stays where it was measured
+            df[c["name"]] -= df[name]
 
     if validation:
         df["outflow_obs"] = sum(v["scale"] * gauges[v["site"]]["cfs"].reindex(df.index) for v in validation)

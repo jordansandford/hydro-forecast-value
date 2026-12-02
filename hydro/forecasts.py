@@ -3,11 +3,14 @@
 Known components (forecast: false in the plant config) always use their actual values.
 Forecast components use the chosen method:
     perfect      actual values (perfect foresight)
-    persistence  mean of the 24 hours before the window, held constant
+    persistence  mean of the latest 24 hours of gauge readings, held constant
                  (as in Broman et al. 2026 and Roni et al. 2023)
     nwm          NOAA National Water Model medium-range forecast (member 1) at the component's
                  nwm_feature_id, from the latest cycle available at decision time, scaled by the
                  component's scale (the same k as the observed series). Raw: no bias correction.
+
+A gauge lag_h hours upstream has already measured the water that arrives in the first lag_h hours
+of the window, so those hours use actual values and the forecast starts after them.
 """
 
 from functools import lru_cache
@@ -34,13 +37,18 @@ def inflow_forecast(plant, inputs, t0, hours, forecast):
     to_forecast = forecast_columns(plant)
     total = np.zeros(hours)
     for c in plant["inflow"]["components"]:
-        name = c["name"]
-        if name in to_forecast and forecast == "persistence":
-            total += inputs.loc[t0 - pd.Timedelta(hours=PERSISTENCE_H): t0 - pd.Timedelta(hours=1), name].mean()
-        elif name in to_forecast and forecast == "nwm":
-            total += c["scale"] * nwm_hourly(c["nwm_feature_id"], t0, hours)
-        else:  # known component, or perfect foresight
-            total += window[name].to_numpy()
+        name, lag_h = c["name"], c["lag_h"]
+        arriving = window[name].to_numpy()
+        if name not in to_forecast or forecast == "perfect":
+            total += arriving
+            continue
+        measured = t0 + pd.Timedelta(hours=lag_h)  # arrivals before this hour were read at the gauge before t0
+        if forecast == "persistence":
+            ahead = inputs.loc[measured - pd.Timedelta(hours=PERSISTENCE_H): measured - pd.Timedelta(hours=1), name].mean()
+        else:
+            ahead = c["scale"] * nwm_hourly(c["nwm_feature_id"], t0, hours - lag_h)
+        total[:lag_h] += arriving[:lag_h]
+        total[lag_h:] += ahead
     return total
 
 

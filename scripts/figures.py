@@ -10,7 +10,8 @@
     storms    loss against perfect foresight by storm window, for every case of the run (a table)
     sweep     loss against pond size: over all days, for each period, and the all-days loss
               stacked by period; with the segments table it is drawn from. --split storm shows
-              the storm windows as one period, in a file of its own
+              the storm windows as one period, in a file of its own. --by names a setting the
+              run also varies and draws a line for each of its values, in the panels of --panels
     tornado   loss for each case of the run that changes its first case, one row per setting changed
 
 hourly, daily and years use only the cases that share the first case's settings (other than the
@@ -19,6 +20,7 @@ forecast).
 
 import argparse
 
+import matplotlib.colors as mcolors
 import matplotlib.dates as mdates
 import matplotlib.pyplot as plt
 import pandas as pd
@@ -29,13 +31,16 @@ from hydro.inputs import forecast_columns, lone_storm_peaks, mean_inflow, storm_
 from hydro.plant import load_plant
 from hydro.results import (SETTINGS, daily_adjusted_revenue, loss_by_day, mean_around, paired_cases, read_cases, segment_losses,
                            storm_losses)
-from hydro.settings import RESULTS
+from hydro.settings import BASE, RESULTS
 from hydro.simulate import WHOLE_PERIOD, inputs_for_run
 
 BLUE, ORANGE, AQUA, RUST = "#2a78d6", "#eb6834", "#1baf7a", "#a8421a"
 DARK, GRID, SHADE = "#52514e", "#8a8984", "#e6e5e1"
 COLORS = {"perfect": BLUE, "persistence": ORANGE, "nwm": AQUA}
 LABELS = {"perfect": "Perfect / actual", "persistence": "Persistence", "nwm": "NWM"}
+ALL_DAYS = "all days"
+# How a line reads in the legend for each setting a sweep can draw lines by.
+BY_LABELS = {"storm_scale": "Storms × {:g}", "spring_storm_scale": "Spring storms × {:g}", "error_scale": "Forecast error × {:g}"}
 # The periods a sweep can show, by the split of segment_losses they come from: each one's label and colour.
 SWEEP_PERIODS = {
     "period": {"other days": ("Other days", GRID), "storms Jun-Feb": ("Storm windows, June–February", RUST),
@@ -62,6 +67,9 @@ def main():
     ap.add_argument("--name", nargs="+", default=["scratch"], help="the run to draw from; a tornado takes several, a panel each")
     ap.add_argument("--split", choices=SWEEP_PERIODS, default="period",
                     help="the periods a sweep shows: storm windows by season beside the other days, or (storm) as one")
+    ap.add_argument("--by", choices=SETTINGS, help="a setting a sweep's run also varies: a line for each of its values")
+    ap.add_argument("--panels", nargs="+", default=[ALL_DAYS], choices=[ALL_DAYS, *{p for s in SWEEP_PERIODS.values() for p in s}],
+                    help="with --by, the days each panel shows: all of them, or a period of the split")
     args = ap.parse_args()
 
     draw, rows_per, ending = FIGURES[args.figure]
@@ -86,7 +94,12 @@ def main():
     elif args.figure == "sweep":
         if args.split != ap.get_default("split"):
             path = path.with_stem(f"{path.stem}_{args.split}")
-        draw(cases, plants, inputs, rows, path, RESULTS / f"{name}_segments.csv", own["model"]["storage_days"], args.split)
+        if args.by:
+            path = path.with_stem(f"{path.stem}_{args.by}")
+            plot_sweep_by(cases, plants, inputs, rows, path, RESULTS / f"{name}_segments.csv", own["model"]["storage_days"],
+                          args.split, args.by, args.panels)
+        else:
+            draw(cases, plants, inputs, rows, path, RESULTS / f"{name}_segments.csv", own["model"]["storage_days"], args.split)
     else:
         others = [c for c in SETTINGS if c != "forecast"]
         shown = cases.index[(cases[others] == cases[others].iloc[0]).all(axis=1) & (cases["forecast"] != WHOLE_PERIOD)]
@@ -289,17 +302,65 @@ def plot_sweep(cases, plants, inputs, daily, path, segments_path, own_days, spli
         fig.legend([*sum(handles, []), Line2D([], [], color=DARK, lw=0.8, ls=":")], [*sum(labels, []), "Current pond"],
                    loc="outside lower center", ncols=3, frameon=False)
 
-        ticks = [t for t in (0, 0.1, 1, 10, 100) if t <= whole.index.max()]
-        for a in ax:
-            a.set_xscale("symlog", linthresh=0.01, linscale=0.4)  # even steps per factor of ten, with room for zero
-            a.set_xticks(ticks, [f"{t:g}" for t in ticks])
-            a.set_xlim(0, whole.index.max())
-            a.minorticks_off()
-            a.set_xlabel("Storage (days of mean inflow)")
-            a.axvline(own_days, color=DARK, lw=0.8, ls=":")
-            a.axhline(0, color=DARK, lw=0.6)
-            a.grid(alpha=0.2)
-            a.spines[["top", "right"]].set_visible(False)
+        pond_axes(ax, whole.index.max(), own_days)
+        fig.savefig(path, dpi=300)
+        plt.close(fig)
+
+
+def pond_axes(ax, largest_days, own_days):
+    """Each of ax as a sweep's panel: pond size across, from none to largest_days, in even steps per
+    factor of ten; a dotted line at the plant's own pond, of own_days days."""
+    ticks = [t for t in (0, 0.1, 1, 10, 100) if t <= largest_days]
+    for a in ax:
+        a.set_xscale("symlog", linthresh=0.01, linscale=0.4)  # even steps per factor of ten, with room for zero
+        a.set_xticks(ticks, [f"{t:g}" for t in ticks])
+        a.set_xlim(0, largest_days)
+        a.minorticks_off()
+        a.set_xlabel("Storage (days of mean inflow)")
+        a.axvline(own_days, color=DARK, lw=0.8, ls=":")
+        a.axhline(0, color=DARK, lw=0.6)
+        a.grid(alpha=0.2)
+        a.spines[["top", "right"]].set_visible(False)
+
+
+def plot_sweep_by(cases, plants, inputs, daily, path, segments_path, own_days, split, by, shown):
+    """Persistence loss against pond size with a line for each value of the setting `by`, among the
+    cases that share the first one's other settings. A panel for each of `shown`: ALL_DAYS, or a
+    period of SWEEP_PERIODS[split], in the measure and colour plot_sweep gives it. The base-case
+    value's line is drawn as plot_sweep draws it; a smaller value's is lighter and a larger one's
+    darker. The segments table goes to segments_path.
+    """
+    table = segment_losses(cases, plants, inputs, daily)
+    table.to_csv(segments_path, index=False)
+    fixed = [c for c in SETTINGS if c not in ("storage_days", by)]
+    first = table.iloc[0][fixed]
+    rows = table[(table[fixed] == first).all(axis=1)]
+    looks = {ALL_DAYS: ("All days\n(% of perfect-foresight revenue)", ORANGE)}
+    looks |= {period: (f"{label}\n(% of that period's revenue)", color) for period, (label, color) in SWEEP_PERIODS[split].items()}
+    values = sorted(rows[by].unique())
+    steps = [sum(v > BASE[by] for v in values[:i + 1]) - sum(v < BASE[by] for v in values[i:]) for i in range(len(values))]
+
+    def shade(color, step):  # towards white below the base case's value, towards black above it
+        rgb, end = mcolors.to_rgb(color), (0.0 if step > 0 else 1.0)
+        mix = 0.75 * abs(step) / max(max(steps), -min(steps), 1)
+        return tuple(c + mix * (end - c) for c in rgb)
+
+    with plt.rc_context({"font.size": 8}):
+        fig, ax = plt.subplots(1, len(shown), figsize=(max(3.25, PAGE_WIDTH[0] * len(shown) / 3), 3.3), layout="constrained",
+                               squeeze=False)
+        for a, days in zip(ax[0], shown):
+            title, color = looks[days]
+            part = rows[rows["split"] == "all"] if days == ALL_DAYS else rows[(rows["split"] == split) & (rows["segment"] == days)]
+            lines = part.pivot(index="storage_days", columns=by, values="loss_pct")
+            for value, step in zip(values, steps):
+                a.plot(lines[value].dropna(), color=shade(color, step), lw=1.6, marker="o", ms=2, zorder=3 - abs(step),
+                       label=BY_LABELS.get(by, by + " {:g}").format(value))
+            a.set_title(title, loc="left", fontsize=8)
+        ax[0, 0].set_ylabel("Persistence loss (%)")
+        handles, labels = ax[0, 0].get_legend_handles_labels()
+        fig.legend([*handles, Line2D([], [], color=DARK, lw=0.8, ls=":")], [*labels, "Current pond"], loc="outside lower center",
+                   ncols=2, frameon=False)
+        pond_axes(ax[0], rows["storage_days"].max(), own_days)
         fig.savefig(path, dpi=300)
         plt.close(fig)
 

@@ -54,7 +54,8 @@ inflow:
       scale: 1.059                # drainage-area ratio (3,375 − 2,644) / 690 mi²: Wilder Dam (FEIS §2.1) less
                                   # CT at Wells River, over White River at West Hartford (USGS)
       forecast: true
-      nwm_feature_id: 6084505     # NWM reach at USGS 01144000 (NWPS gauge WEHV1 crosswalk; NWM nudges this reach)
+      nwm_feature_id: 6084505     # NWM reach at USGS 01144000 (NWPS gauge WEHV1 crosswalk). NWM starts this reach from the
+                                  # gauge through v3.0 and the next one upstream, 6084503, from v3.1 (the files' nudge values)
   validation:
     # Observed outflow = Σ scale × gauge. Wilder: West Lebanon − 1.039 × White (White joins below Wilder)
     outflow:

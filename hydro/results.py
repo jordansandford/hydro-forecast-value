@@ -9,6 +9,7 @@ import time
 import numpy as np
 import pandas as pd
 
+from hydro.forecasts import nwm_versions
 from hydro.inputs import day_kinds, forecast_columns, water_year
 from hydro.plant import CFS_H_PER_AF
 from hydro.simulate import WHOLE_PERIOD, run_rolling, run_whole_period, water_value
@@ -176,8 +177,11 @@ def segment_losses(cases, plants, inputs, daily):
     """Loss against perfect foresight for every other case that has a perfect-foresight case with
     the same settings: one row per case and segment, where the splits are the whole period ("all"),
     water_year, day_kind, season and period (storm windows in spring, storm windows in the rest of
-    the year, and the other days). loss_share_pct is the segment's part of its case's loss.
+    the year, and the other days). A run with an NWM case is also split by nwm_version, the model
+    behind the forecast in hand when each day's schedule was fixed, for every case alike.
+    loss_share_pct is the segment's part of its case's loss.
     """
+    with_nwm = (cases["forecast"] == "nwm").any()
     others = [c for c in SETTINGS if c != "forecast"]
     perfect = {tuple(row): case for case, row in cases.loc[cases["forecast"] == "perfect", others].iterrows()}
     kinds = day_kinds(plants[cases.index[0]], inputs)  # pond size does not enter
@@ -191,6 +195,8 @@ def segment_losses(cases, plants, inputs, daily):
         storms = np.where(season == "Mar-May", "storms Mar-May", "storms Jun-Feb")  # spring's are melt surges
         splits = {"all": "all", "water_year": water_year(days).astype(str), "day_kind": day_kind, "season": season,
                   "period": np.where(day_kind == "other days", "other days", storms)}
+        if with_nwm:
+            splits["nwm_version"] = nwm_versions(plants[case], days - pd.Timedelta(hours=settings["lead_h"]))
         for split, labels in splits.items():
             for segment, part in by_day.groupby(pd.Series(labels, index=days)):
                 rows.append({**settings[SETTINGS], "split": split, "segment": segment, "days": len(part), **part.sum(),

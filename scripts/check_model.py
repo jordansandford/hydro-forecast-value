@@ -7,7 +7,8 @@ Usage (from the repo root):
 import numpy as np
 import pandas as pd
 
-from hydro.forecasts import inflow_forecast
+from hydro import forecasts
+from hydro.forecasts import CFS_PER_CMS, inflow_forecast, nwm_hourly
 from hydro.inputs import seasonal_mean
 from hydro.model import solve_window
 from hydro.simulate import planning_prices, projected_start, realize_day, two_settlement_revenue
@@ -164,6 +165,34 @@ def main():
     river = pd.DataFrame({"river": np.where(days < "2001-10-01", 10.0, 20.0)}, index=days)
     asked = pd.DatetimeIndex(["2001-03-10", "2002-03-10", "2003-03-10"])
     results += [check("seasonal mean leaves out its own water year", seasonal_mean(river, asked)["river"], [20, 10, 15])]
+
+    # 16. NWM on a gauge 2 h upstream whose flow counts double (scale 2), forecast at 10:00 EST (15Z) for
+    #     4 hours. The cycle in hand is 06Z; it has a value every 3 h: 6, 9 and 18 m³/s at leads 6, 9
+    #     and 12, in a straight line between them. Hours 34 and 35 were already read upstream. After them
+    #     comes the water passing the gauge from 10:00: leads 9 to 10 (9 to 12, mean 10.5) and 10 to 11
+    #     (12 to 15, mean 13.5), doubled: [34, 35, 21 c, 27 c] with c the cfs in a m³/s.
+    hours = pd.date_range("2024-01-01", periods=60, freq="h")
+    flows = pd.DataFrame({"upstream": np.arange(60.0)}, index=hours)
+    river = {"inflow": {"components": [{"name": "upstream", "lag_h": 2, "scale": 2.0, "forecast": True, "nwm_feature_id": 1}]}}
+    cycles = pd.MultiIndex.from_tuples([(1, pd.Timestamp("2024-01-02 06:00")), (2, pd.Timestamp("2024-01-02 00:00")),
+                                        (2, pd.Timestamp("2024-01-02 06:00"))], names=["feature_id", "cycle_utc"])
+    stored = pd.DataFrame(np.nan, index=cycles, columns=range(1, 19))
+    stored.loc[cycles[0], [6, 9, 12]] = [6.0, 9.0, 18.0]
+    stored.loc[cycles[1], :] = np.arange(1.0, 19.0)  # reach 2: the 00Z cycle rises by 1 an hour; the archive lacks 06Z
+    stored.insert(0, "version", ["v3.0", "v3.0", None])
+    forecasts.nwm.load_nwm = lambda: stored  # a toy table in place of the downloaded one
+    c = CFS_PER_CMS
+    results += [check("NWM upstream gauge, between 3-hourly leads", inflow_forecast(river, flows, hours[34], 4, "nwm"),
+                      [34, 35, 21 * c, 27 * c])]
+
+    # 17. Past its last lead a cycle's last value is held: over 5 hours from 10:00, leads 9 to 14 are
+    #     9, 12, 15, 18, 18, 18. Where the archive lacks the latest cycle the one before stands in: at
+    #     10:00 reach 2 is at leads 15 and 16 of the 00Z cycle, 15.5 and 16.5.
+    results += [check("NWM held past its last lead", nwm_hourly(1, hours[34], 5), np.array([10.5, 13.5, 16.5, 18, 18]) * c),
+                check("NWM from the cycle before", nwm_hourly(2, hours[34], 2), [15.5 * c, 16.5 * c])]
+
+    # 18. A forecast that covers fewer hours than the gauge's travel time: the hour asked for was read upstream.
+    results += [check("covered hours all read upstream", inflow_forecast(river, flows, hours[34], 1, "persistence"), [34])]
 
     print(f"\n\t{sum(results)}/{len(results)} checks passed")
     if not all(results):

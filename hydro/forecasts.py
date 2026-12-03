@@ -6,8 +6,8 @@ Forecast components use the chosen method:
     persistence  mean of the latest 24 hours of gauge readings, held constant
                  (as in Broman et al. 2026 and Roni et al. 2023)
     nwm          NOAA National Water Model medium-range forecast (member 1) at the component's
-                 nwm_feature_id, from the latest cycle available at decision time, scaled by the
-                 component's scale (the same k as the observed series). Raw: no bias correction.
+                 nwm_feature_id, as published: the newest cycle in hand at decision time, scaled
+                 by the component's scale (the same k as the observed series), no bias correction
 
 A gauge lag_h hours upstream has already measured the water that arrives in the first lag_h hours
 of the window, so those hours use actual values and the forecast starts after them.
@@ -53,47 +53,76 @@ def inflow_forecast(plant, inputs, t0, hours, forecast, forecast_h=None, known_h
         if covered < hours:
             total[covered:] += seasonal[name].loc[window.index[covered:]].to_numpy()
         arriving = window[name].to_numpy()[:covered]
-        if name not in to_forecast or forecast == "perfect":
+        read_h = min(lag_h, covered)  # arrivals the gauge had read before t0
+        if name not in to_forecast or forecast == "perfect" or read_h == covered:
             total[:covered] += arriving
             continue
         measured = t0 + pd.Timedelta(hours=lag_h)  # arrivals before this hour were read at the gauge before t0
         if forecast == "persistence":
             ahead = inputs.loc[measured - pd.Timedelta(hours=PERSISTENCE_H): measured - pd.Timedelta(hours=1), name].mean()
         else:
-            ahead = c["scale"] * nwm_hourly(c["nwm_feature_id"], t0, covered - lag_h)
-        total[:lag_h] += arriving[:lag_h]
-        total[lag_h:covered] += ahead
+            ahead = c["scale"] * nwm_hourly(c["nwm_feature_id"], t0, covered - read_h)
+        total[:read_h] += arriving[:read_h]
+        total[read_h:covered] += ahead
     return total
 
 
 def nwm_cycle(t0):
-    """Latest NWM cycle (naive UTC) whose files are available at decision time t0 (naive EST)."""
-    t_utc = pd.Timestamp(t0).tz_localize(EST).tz_convert("UTC").tz_localize(None)
-    return (t_utc - pd.Timedelta(hours=nwm.LATENCY_H)).floor("6h")
+    """Latest NWM cycle (naive UTC) whose files are published by decision time t0 (naive EST)."""
+    return (_utc(t0) - pd.Timedelta(hours=nwm.LATENCY_H)).floor("6h")
+
+
+def fetch_nwm(plant, start, end, lead_h):
+    """Download what NWM forecasts need for schedules of the days `start` to `end`, each fixed
+    lead_h hours before its day (several values of lead_h allowed)."""
+    days = pd.date_range(start, end, freq="D")
+    cycles = {nwm_cycle(day - pd.Timedelta(hours=h)) for day in days for h in np.atleast_1d(lead_h)}
+    nwm.get_nwm([c["nwm_feature_id"] for c in plant["inflow"]["components"] if "nwm_feature_id" in c], sorted(cycles))
+
+
+def nwm_in_hand(feature_id, t0):
+    """The NWM forecast an operator holds at decision time t0 (naive EST): the newest stored cycle
+    published by then, which is an older one where the archive lacks the latest.
+
+    Outputs: (cycle time (naive UTC), NWM version, lead hours, streamflow in m³/s at each)
+    """
+    cycles, versions, q = _reach(feature_id)
+    latest = nwm_cycle(t0)
+    i = cycles.searchsorted(latest, side="right") - 1
+    if i < 0 or latest - cycles[i] > pd.Timedelta(hours=nwm.MAX_AGE_H):
+        raise ValueError(f"no stored NWM cycle for reach {feature_id} within {nwm.MAX_AGE_H} h before {latest}")
+    has = ~np.isnan(q[i])
+    return cycles[i], versions[i], np.flatnonzero(has) + 1, q[i][has]
 
 
 def nwm_hourly(feature_id, t0, hours):
-    """NWM forecast (cfs) for each hour-beginning EST hour of the window starting at t0.
+    """NWM forecast (cfs) for each hour-beginning EST hour of the window starting at t0, from the
+    cycle in hand then.
 
     NWM streamflow is instantaneous at each valid time, so an hour's value is the mean of the
-    values at its start and end.
+    values at its start and end; between a cycle's leads the flow runs in a straight line, and
+    past its last lead the last value is held.
     """
-    cycle = nwm_cycle(t0)
-    q = _cycle_series(feature_id, cycle)  # m³/s, indexed by valid time (naive EST)
-    edges = pd.date_range(t0, periods=hours + 1, freq="h")
-    missing = edges.difference(q.index)
-    if len(missing):
-        raise ValueError(f"NWM cycle {cycle} does not cover {missing[0]} (EST); window too long for its leads")
-    v = q.loc[edges].to_numpy()
-    if np.isnan(v).any():
-        raise ValueError(f"NWM cycle {cycle} has missing values in the window starting {t0}")
+    cycle, _, leads, q = nwm_in_hand(feature_id, t0)
+    edges = (_utc(t0) - cycle) / pd.Timedelta(hours=1) + np.arange(hours + 1)
+    if edges[0] < leads[0]:
+        raise ValueError(f"NWM cycle {cycle} starts after {t0} (EST)")
+    v = np.interp(edges, leads, q)
     return CFS_PER_CMS * (v[:-1] + v[1:]) / 2
 
 
+def nwm_versions(plant, times):
+    """The NWM version behind the forecast in hand at each of `times` (naive EST)."""
+    feature_id = next(c["nwm_feature_id"] for c in plant["inflow"]["components"] if "nwm_feature_id" in c)
+    return np.array([nwm_in_hand(feature_id, t)[1] for t in times])
+
+
+def _utc(t):
+    return pd.Timestamp(t).tz_localize(EST).tz_convert("UTC").tz_localize(None)
+
+
 @lru_cache(maxsize=None)
-def _cycle_series(feature_id, cycle):
-    d = nwm.get_nwm(feature_id, [cycle])
-    if d.empty:
-        raise ValueError(f"NWM cycle {cycle} unavailable for feature {feature_id}")
-    valid_est = d["valid_utc"].dt.tz_localize("UTC").dt.tz_convert(EST).dt.tz_localize(None)
-    return pd.Series(d["q_cms"].to_numpy(), index=pd.DatetimeIndex(valid_est))
+def _reach(feature_id):
+    """One reach's stored cycles that the archive holds: (cycle times, versions, streamflow [cycle, lead − 1])."""
+    table = nwm.load_nwm().loc[feature_id].dropna(subset="version")
+    return table.index, table["version"].to_numpy(), table.drop(columns="version").to_numpy(float)

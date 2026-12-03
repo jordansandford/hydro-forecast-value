@@ -1,22 +1,27 @@
-"""NOAA National Water Model (NWM) operational medium-range forecasts for single reaches.
+"""NOAA National Water Model (NWM) operational medium-range forecasts at single reaches.
 
-Source: the public NWM archive on Google Cloud (NOAA Open Data Dissemination), Sep 2018 onward:
+Source: the public NWM archive on Google Cloud (NOAA Open Data Dissemination), from FIRST_DAY:
     https://storage.googleapis.com/national-water-model/nwm.YYYYMMDD/medium_range_mem1/
         nwm.tHHz.medium_range.channel_rt_1.fLLL.conus.nc
-Member 1 (deterministic), cycles 00/06/12/18 UTC, hourly leads f001-f240, streamflow in m³/s
-(instantaneous at the valid time). Written for NWM v3.0 (operational from 2023-09-20).
+Member 1 (forced by GFS), cycles at 00/06/12/18 UTC, ten days of leads, streamflow in m³/s
+(instantaneous at the valid time). Before v2.0 there is one run, in medium_range/ as
+...channel_rt.fLLL...; before v2.1 a cycle has a file every 3 h, from it every hour. The model
+version that made a file is in its header.
 
-Each file holds streamflow for all ~2.8M CONUS reaches as one compressed chunk (~1.7 MB of a
-~12 MB file). We fetch only that chunk with an HTTP range request, decompress it in memory, keep
+Each file holds streamflow for all ~2.7M reaches of the country, compressed in one block or in
+three. We fetch only the first block with an HTTP range request, decompress it in memory, keep
 the requested reaches and discard the rest; nothing but the extracted values is written to disk.
-The chunk's byte offset and the reaches' array positions are read once from a file header; each
-file's chunk is checked (complete, right length) and re-located from that file's own header if not.
+Where the block sits, and each reach's place in it, are read from the header of a cycle's first
+file; a file whose block is not there, or a reach beyond the first block, is read through that
+file's own header.
 
-One local file per reach (data/raw/nwm/medium_range_mem1_<feature_id>.csv) with every lead of
-each fetched cycle; get_nwm downloads only the cycles not already stored.
+One local table (data/raw/nwm/medium_range_mem1.csv): a row per cycle and reach with the model
+version and a column per lead hour, empty where the cycle has no file. A row with no version
+marks a cycle the archive does not hold complete.
 """
 
 import io
+import re
 import time
 import zlib
 from concurrent.futures import ThreadPoolExecutor
@@ -29,129 +34,166 @@ import requests
 from hydro.settings import HEADERS, RAW
 
 BASE = "https://storage.googleapis.com/national-water-model"
-LEADS = range(1, 241)
-COLUMNS = ["cycle_utc", "lead_h", "q_cms"]
-WINDOW = 2_500_000  # bytes requested from the chunk offset; chunks are ~1.65-1.75 MB
-# All leads of a cycle land in the archive ~6 h 15 min - 6 h 30 min after the cycle time (object
-# timestamps, Oct 2023 and Oct-Nov 2025); a forecast made at time t can use cycles <= t - LATENCY_H.
+LISTING = "https://storage.googleapis.com/storage/v1/b/national-water-model/o"
+FILE = "medium_range_mem1.csv"
+FIRST_DAY = "2018-09-17"
+FOLDERS = (("medium_range_mem1", "channel_rt_1"), ("medium_range", "channel_rt"))  # member 1; the one run before v2.0
+LEADS_H = 240
+MAX_AGE_H = 72  # how much older a cycle may be to stand in for a missing one: the archive's longest hole (2020-03-14 to 16)
+# All leads of a cycle land in the archive ~6 h to 6 h 40 min after the cycle time (object timestamps,
+# 2018-2026); a forecast made at time t can use cycles <= t - LATENCY_H.
 LATENCY_H = 6.5
 
 _SESSION = requests.Session()
 _SESSION.headers.update(HEADERS)
 _SESSION.mount("https://", requests.adapters.HTTPAdapter(pool_maxsize=32))
-_LAYOUT = {}  # cached from the first file header: offset, n, dtype, scale, fill, index per feature
+_POSITIONS = {}  # each reach's place in the streamflow array, per (version, reaches, stored size of the reach IDs)
 
 
-def get_nwm(feature_id, cycles, raw_dir=RAW / "nwm", threads=16):
-    """Medium-range member-1 forecasts for one reach, for the given forecast cycles.
+def get_nwm(feature_ids, cycles, raw_dir=RAW / "nwm", threads=16):
+    """Make the stored table hold each of `cycles` (naive UTC timestamps at 00/06/12/18 h) for
+    each reach. Where the archive lacks a cycle, the newest complete one before it is stored to
+    stand in, up to MAX_AGE_H older.
 
-    Inputs:  feature_id (NWM reach ID), cycles (naive UTC timestamps at 00/06/12/18 h)
-    Outputs: DataFrame [cycle_utc, lead_h, valid_utc, q_cms] for those cycles (all 240 leads).
-             Cycles missing from the archive are skipped with a message.
+    Cycles are fetched newest first and saved one by one, so an interrupted download resumes.
     """
-    path = raw_dir / f"medium_range_mem1_{feature_id}.csv"
-    stored = load_raw(path) if path.exists() else pd.DataFrame(columns=COLUMNS)
-    cycles = pd.DatetimeIndex(cycles)
-    missing = cycles.difference(pd.DatetimeIndex(stored["cycle_utc"].unique()))
-    if len(missing):
-        t0 = time.time()
-        new = [fetch_cycle(feature_id, c, threads) for c in missing]
-        new = [n for n in new if not n.empty]
-        if new:
-            stored = pd.concat([d for d in (stored, *new) if not d.empty])
-            stored["cycle_utc"] = pd.to_datetime(stored["cycle_utc"])
-            stored = stored.drop_duplicates(["cycle_utc", "lead_h"]).sort_values(["cycle_utc", "lead_h"])
+    cycles = pd.DatetimeIndex(cycles).unique().sort_values(ascending=False)
+    if len(cycles) and cycles.min() < pd.Timestamp(FIRST_DAY):
+        raise ValueError(f"the NWM archive starts {FIRST_DAY}; asked for {cycles.min()}")
+    path = raw_dir / FILE
+    in_archive = dict(load_nwm(raw_dir)["version"].notna()) if path.exists() else {}  # by (reach, cycle) stored
+
+    t0, fetched = time.time(), 0
+    for cycle in cycles:
+        for age_h in range(0, MAX_AGE_H + 1, 6):
+            candidate = cycle - pd.Timedelta(hours=age_h)
+            known = [in_archive.get((f, candidate)) for f in feature_ids]
+            if False in known:
+                continue
+            wanted = [f for f, k in zip(feature_ids, known) if k is None]
+            if not wanted:
+                break
+            found = fetch_cycle(wanted, candidate, threads)
+            version, q = (None, np.full((len(wanted), LEADS_H), np.nan)) if found is None else found
+            rows = pd.concat([pd.DataFrame({"feature_id": wanted, "cycle_utc": candidate, "version": version}),
+                              pd.DataFrame(q, columns=range(1, LEADS_H + 1))], axis=1)
             raw_dir.mkdir(parents=True, exist_ok=True)
-            stored.to_csv(path, index=False)
-        print(f"\tNWM {feature_id}: fetched {len(new)} of {len(missing)} cycles in {time.time() - t0:.0f} s", flush=True)
+            rows.to_csv(path, mode="a", header=not path.exists(), index=False, date_format="%Y-%m-%d %H:%M")
+            in_archive.update({(f, candidate): found is not None for f in wanted})
+            if found is None:
+                print(f"\tNWM cycle {candidate:%Y-%m-%d %HZ} is not complete in the archive", flush=True)
+                continue
+            fetched += 1
+            if fetched % 25 == 0:
+                print(f"\tNWM: {fetched} cycles fetched, at {candidate:%Y-%m-%d %HZ}, "
+                      f"{(time.time() - t0) / fetched:.1f} s a cycle", flush=True)
+            break
+        else:
+            print(f"\tno NWM cycle within {MAX_AGE_H} h before {cycle:%Y-%m-%d %HZ}", flush=True)
+    if fetched:
+        print(f"\tNWM: {fetched} cycles fetched in {time.time() - t0:.0f} s", flush=True)
 
-    out = stored[stored["cycle_utc"].isin(cycles)].copy()
-    out["valid_utc"] = out["cycle_utc"] + pd.to_timedelta(out["lead_h"], unit="h")
-    return out.reset_index(drop=True)
+
+def load_nwm(raw_dir=RAW / "nwm"):
+    """The stored table: streamflow (m³/s) by reach and cycle (naive UTC), a column per lead hour
+    (1 to LEADS_H), and the NWM version that made the cycle (empty for a cycle the archive
+    lacks)."""
+    table = pd.read_csv(raw_dir / FILE, parse_dates=["cycle_utc"]).set_index(["feature_id", "cycle_utc"]).sort_index()
+    return table.rename(columns={str(lead): lead for lead in range(1, LEADS_H + 1)})
 
 
-def fetch_cycle(feature_id, cycle, threads=16):
-    """All 240 leads of one cycle for one reach. Empty DataFrame if the cycle is not in the archive."""
-    urls = [file_url(cycle, lead) for lead in LEADS]
+def fetch_cycle(feature_ids, cycle, threads=16):
+    """One cycle's forecast at the reaches.
+
+    Outputs: (NWM version, array [reach, lead − 1] in m³/s, NaN where the cycle has no file), or
+             None if the archive does not hold every file of the cycle.
+    """
+    files = archive_files(cycle)
+    leads = sorted(files)
+    if len(leads) < 2 or leads != list(range(leads[0], LEADS_H + 1, leads[1] - leads[0])):
+        return None
+    layout = _layout(files[leads[0]], feature_ids)
+    with ThreadPoolExecutor(threads) as pool:
+        values = list(pool.map(lambda lead: read_reaches(files[lead], layout, feature_ids), leads))
+    q = np.full((len(feature_ids), LEADS_H), np.nan)
+    q[:, np.array(leads) - 1] = np.array(values).T
+    return layout["version"], q
+
+
+def archive_files(cycle):
+    """URL of each lead file of a cycle that the archive holds, by lead hour."""
+    for folder, product in FOLDERS:
+        prefix = f"nwm.{cycle:%Y%m%d}/{folder}/nwm.t{cycle:%H}z.medium_range.{product}.f"
+        listing = _request(LISTING, params={"prefix": prefix, "fields": "items(name)", "maxResults": 1000}).json()
+        names = [item["name"] for item in listing.get("items", [])]
+        if names:
+            return {int(re.search(r"\.f(\d+)\.", name).group(1)): f"{BASE}/{name}" for name in names}
+    return {}
+
+
+def read_reaches(url, layout, feature_ids):
+    """Streamflow (m³/s) at the reaches from one file: one range request for the first block of
+    the streamflow array, or the file's own header when that does not serve."""
+    places = np.array([layout["place"][f] for f in feature_ids])
+    block = _first_block(url, layout) if places.max() < layout["block_len"] else None
+    if block is None:
+        with _open(url) as f:
+            block = f["streamflow"][: places.max() + 1]
+    values = block[places]
+    return np.where(values == layout["fill"], np.nan, np.round(values * layout["scale"], layout["decimals"]))
+
+
+def _first_block(url, layout):
+    """The first block of the streamflow array, inflated; None if it is not where the layout says."""
+    inflate = zlib.decompressobj()
+    start, size, raw = layout["offset"], int(1.1 * layout["size"]), b""
     try:
-        _ensure_layout(urls[0], feature_id)
-    except requests.HTTPError as e:
-        print(f"\tNWM cycle {cycle:%Y-%m-%d %HZ} unavailable ({e.response.status_code})", flush=True)
-        return pd.DataFrame(columns=COLUMNS)
-    with ThreadPoolExecutor(threads) as ex:
-        q = list(ex.map(lambda u: read_reach(u, feature_id), urls))
-    return pd.DataFrame({"cycle_utc": cycle, "lead_h": list(LEADS), "q_cms": q})
-
-
-def file_url(cycle, lead):
-    return (f"{BASE}/nwm.{cycle:%Y%m%d}/medium_range_mem1/"
-            f"nwm.t{cycle:%H}z.medium_range.channel_rt_1.f{lead:03d}.conus.nc")
-
-
-def read_reach(url, feature_id):
-    """Streamflow (m³/s) for one reach from one file: one range request for the streamflow chunk."""
-    lay = _LAYOUT
-    r = _get(url, lay["offset"], lay["offset"] + WINDOW - 1)
-    values = _decode(r, lay)
-    if values is None:  # chunk not where expected: locate it from this file's own header
-        lay = _parse_header(url, feature_id)
-        values = _decode(_get(url, lay["offset"], lay["offset"] + lay["size"] - 1), lay)
-    v = values[lay["index"][feature_id]]
-    return np.nan if v == lay["fill"] else float(v) * lay["scale"]
-
-
-def load_raw(path):
-    """Read a stored reach file."""
-    df = pd.read_csv(path)
-    df["cycle_utc"] = pd.to_datetime(df["cycle_utc"])
-    return df
-
-
-def _decode(content, lay):
-    """Inflate one gzip+shuffle chunk; None if it is incomplete or the wrong length."""
-    d = zlib.decompressobj()
-    try:
-        raw = d.decompress(content)
+        while not inflate.eof and len(raw) <= layout["width"] * layout["block_len"]:
+            raw += inflate.decompress(_request(url, headers={"Range": f"bytes={start}-{start + size - 1}"}).content)
+            start, size = start + size, max(layout["size"] // 4, 1)
     except zlib.error:
         return None
-    width = lay["dtype"].itemsize
-    if not d.eof or len(raw) != width * lay["n"]:
+    if not inflate.eof or len(raw) != layout["width"] * layout["block_len"]:
         return None
-    # undo HDF5 byte-shuffle: bytes are stored as `width` planes of n bytes each
-    return np.frombuffer(raw, np.uint8).reshape(width, lay["n"]).T.copy().view(lay["dtype"]).ravel()
+    # undo HDF5 byte-shuffle: bytes are stored as `width` planes of block_len bytes each
+    return np.frombuffer(raw, np.uint8).reshape(layout["width"], -1).T.copy().view(layout["dtype"]).ravel()
 
 
-def _ensure_layout(url, feature_id):
-    if not _LAYOUT or feature_id not in _LAYOUT["index"]:
-        _LAYOUT.update(_parse_header(url, feature_id))
-
-
-def _parse_header(url, feature_id):
-    """Read the file header over range requests: streamflow chunk location, size, dtype, scaling,
-    and the array position of the reach."""
-    head = _SESSION.head(url, timeout=30)
-    head.raise_for_status()
-    size = int(head.headers["Content-Length"])
-    with h5py.File(io.BufferedReader(_RangeFile(url, size), buffer_size=64 * 1024), "r") as f:
+def _layout(url, feature_ids):
+    """From one file's header: the NWM version, where the first block of the streamflow array
+    sits and how it is stored, and each reach's place in the array."""
+    with _open(url) as f:
         sf = f["streamflow"]
-        if sf.id.get_num_chunks() != 1:
-            raise RuntimeError(f"unexpected streamflow chunking in {url}")
-        info = sf.id.get_chunk_info(0)
-        fids = f["feature_id"][:]
-        hits = np.nonzero(fids == feature_id)[0]
-        if not len(hits):
-            raise ValueError(f"feature_id {feature_id} not in {url}")
-        return {"offset": info.byte_offset, "size": info.size, "n": sf.shape[0], "dtype": sf.dtype,
-                "scale": float(np.ravel(sf.attrs["scale_factor"])[0]), "fill": int(np.ravel(sf.attrs["_FillValue"])[0]),
-                "index": {**_LAYOUT.get("index", {}), feature_id: int(hits[0])}}
+        stated = f.attrs["NWM_version_number"] if "NWM_version_number" in f.attrs else f.attrs["model_version"]
+        version = "v" + re.search(r"\d+\.\d+", stated.decode() if isinstance(stated, bytes) else str(stated)).group()
+        key = (version, sf.shape[0], f["feature_id"].id.get_storage_size())
+        place = _POSITIONS.setdefault(key, {})
+        if not set(feature_ids) <= set(place):
+            ids = f["feature_id"][:]
+            for feature_id in feature_ids:
+                hits = np.nonzero(ids == feature_id)[0]
+                if not len(hits):
+                    raise ValueError(f"feature_id {feature_id} not in {url}")
+                place[feature_id] = int(hits[0])
+        first = sf.id.get_chunk_info(0)
+        scale = float(np.ravel(sf.attrs["scale_factor"])[0])
+        return {"version": version, "offset": first.byte_offset, "size": first.size, "block_len": min(sf.chunks[0], sf.shape[0]),
+                "dtype": sf.dtype, "width": sf.dtype.itemsize, "scale": scale, "decimals": int(round(-np.log10(scale))),
+                "fill": int(np.ravel(sf.attrs["_FillValue"])[0]), "place": place}
 
 
-def _get(url, start, end, retries=4):
+def _open(url):
+    """A file of the archive, read through range requests as it is needed."""
+    size = int(_request(url, method="HEAD").headers["Content-Length"])
+    return h5py.File(io.BufferedReader(_RangeFile(url, size), buffer_size=64 * 1024), "r")
+
+
+def _request(url, method="GET", retries=5, **kwargs):
     for attempt in range(retries):
         try:
-            r = _SESSION.get(url, headers={"Range": f"bytes={start}-{end}"}, timeout=60)
+            r = _SESSION.request(method, url, timeout=60, **kwargs)
             r.raise_for_status()
-            return r.content
+            return r
         except requests.RequestException:
             if attempt == retries - 1:
                 raise
@@ -186,7 +228,7 @@ class _RangeFile(io.RawIOBase):
             i = p // self.block
             if i not in self.cache:
                 s = i * self.block
-                self.cache[i] = _get(self.url, s, min(s + self.block, self.size) - 1)
+                self.cache[i] = _request(self.url, headers={"Range": f"bytes={s}-{min(s + self.block, self.size) - 1}"}).content
             blk = self.cache[i][p - i * self.block:]
             take = blk[: n - len(out)]
             out += take

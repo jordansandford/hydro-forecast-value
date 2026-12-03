@@ -30,7 +30,7 @@ Raw data is downloaded automatically the first time it is needed and stored in `
 - Prices: ISO-NE public day-ahead and final real-time LMP reports, by node. The real-time reports
   are complete from 2018-07-01, so a run settled at both prices cannot start before then
 - Forecasts: NOAA National Water Model medium-range forecasts from the public archive on Google
-  Cloud, read with HTTP range requests (only the streamflow chunk of each file is downloaded)
+  Cloud, read with HTTP range requests (only the streamflow block of each file is downloaded)
 
 ## Run
 
@@ -53,7 +53,12 @@ python -m scripts.run config/wilder.yaml --name midnight --lead-h 0
 python -m scripts.run config/wilder.yaml --name ponds --window-days 30 --storage-days 0.1 0.5 2 10
 python -m scripts.figures config/wilder.yaml sweep --name ponds
 
-# a storm week with every hour kept and the National Water Model forecast; then its figure
+# the National Water Model forecast beside the other two; then every case's loss by water year,
+# kind of day, season and model version
+python -m scripts.run config/wilder.yaml --name nwm --forecast perfect persistence nwm
+python -m scripts.figures config/wilder.yaml segments --name nwm
+
+# a storm week with every hour kept; then its figure
 python -m scripts.run config/wilder.yaml --start 2025-10-30 --end 2025-11-05 \
     --forecast perfect persistence nwm --releases on --hourly
 python -m scripts.figures config/wilder.yaml hourly
@@ -79,7 +84,7 @@ hydro/                library code
   model.py            one planning window LP
   simulate.py         rolling-horizon operation and real-time step
   results.py          a run's tables of cases and days, and the scoring that compares cases
-scripts/              run.py (simulate cases), figures.py, and the two checks; logic lives in hydro/
+scripts/              run.py (simulate cases), figures.py, and the checks; logic lives in hydro/
 data/raw/             downloaded data
 results/              tables and figures, named after the run they come from
 ```

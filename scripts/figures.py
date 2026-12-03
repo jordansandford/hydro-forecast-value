@@ -5,7 +5,7 @@
     daily     natural inflow and the perfect − persistence revenue gap by day
     years     loss against perfect foresight by water year, with the part on storm days (a table)
     segments  loss against perfect foresight for every case of the run, over the whole period and
-              split by water year, kind of day and season (a table)
+              split by water year, kind of day, season and, in a run with NWM, model version (a table)
     sweep     loss against pond size: over all days, for each period, and the all-days loss
               stacked by period; with the segments table it is drawn from
     tornado   loss for each case of the run that changes its first case, one row per setting changed

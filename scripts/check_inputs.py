@@ -7,7 +7,6 @@ outflow is an independent check on it. The observed hourly change in outflow bac
 import argparse
 
 import matplotlib.pyplot as plt
-import pandas as pd
 
 from hydro.inputs import build_inputs, forecast_columns, load_gauge, seasonal_inflow, storm_days, water_year
 from hydro.plant import load_plant
@@ -18,11 +17,6 @@ BLUE, ORANGE, GRAY = "#2a78d6", "#eb6834", "#8a8984"
 SEASON = range(6, 11)                 # Jun-Oct, for the summer forecast-share statistic
 MELT_MONTHS = (3, 4, 5)               # left out of the storm statistic: melt keeps every component high
 ALIGN_LAGS_H = range(0, 25)           # shifts tried when lining up a gauge with the one it is taken out of
-
-# Storm screen: candidate storm weeks in the forecast part of inflow
-STORM_MONTHS = range(5, 12)           # May-Nov (avoids ice and most snowmelt)
-PRE_D, PERIOD_D, WINDOW_D = 1, 7, 7   # period starts PRE_D days before the storm peak
-SPACING_D = 10                        # keep candidates at least this many days apart
 
 
 def main():
@@ -54,11 +48,6 @@ def main():
     ramp = inputs["outflow_obs"].diff().abs()
     print(f"\tobserved hourly change in outflow (cfs/h): p95 {ramp.quantile(0.95):,.0f}, "
           f"p99 {ramp.quantile(0.99):,.0f}, max {ramp.max():,.0f}; config ramp {plant['model']['f_ramp']:,.0f}")
-
-    candidates = storm_candidates(inputs, plant)
-    candidates.to_csv(RESULTS / "data_check_storm_candidates.csv", index=False)
-    print("\tstorm candidates (top 12, by rise in the forecast part of inflow):")
-    print(candidates.head(12).to_string(index=False, float_format=lambda x: f"{x:,.1f}"))
 
     plot(daily, plant)
     print("\twrote results/data_check.png")
@@ -137,42 +126,6 @@ def report_balance(daily, plant):
     print(f"\tdays within band: {daily['within_band'].mean():.1%} of {len(daily):,} complete days")
     m = r.groupby(r.index.month).mean()
     print("\tmonthly mean residual (cfs): " + ", ".join(f"{i}:{v:,.0f}" for i, v in m.items()))
-
-
-def storm_candidates(inputs, plant):
-    """Rank storms by the absolute rise in the forecast part of inflow, with clean data.
-
-    For each candidate peak day: rise = daily max of the forecast part − its lowest daily mean
-    over the 3 days before. The period runs from PRE_D days before the peak for PERIOD_D days;
-    it needs approved, complete data through the end of the last look-ahead window.
-    hours_over_cap counts hours with total inflow above turbine capacity (the plant then runs
-    flat out under any forecast, so those hours carry little forecast value).
-    """
-    forecastable = inputs["forecastable"]
-    peak = forecastable.resample("D").max()
-    base = forecastable.resample("D").mean().shift(1).rolling(3).min()
-    rows = []
-    for day in peak.index:
-        if day.month not in STORM_MONTHS or pd.isna(base[day]):
-            continue
-        start = day - pd.Timedelta(days=PRE_D)
-        per = inputs.loc[start: start + pd.Timedelta(days=PERIOD_D, hours=-1)]
-        span = inputs.loc[start: start + pd.Timedelta(days=PERIOD_D + WINDOW_D, hours=-1)]
-        if len(span) < 24 * (PERIOD_D + WINDOW_D) or span[["lmp_da", "inflow"]].isna().any().any() \
-                or not span["approved"].all():
-            continue
-        rows.append({"storm": day.date(), "peak_forecastable": peak[day], "rise": peak[day] - base[day],
-                     "peak_inflow": per["inflow"].max(),
-                     "hours_over_cap": int((per["inflow"] > plant["model"]["q_max"]).sum()),
-                     "lmp_mean": per["lmp_da"].mean(), "lmp_max": per["lmp_da"].max()})
-    ranked = pd.DataFrame(rows).sort_values("rise", ascending=False)
-    keep, taken = [], []  # drop candidates overlapping a bigger one
-    for _, row in ranked.iterrows():
-        d = pd.Timestamp(row["storm"])
-        if all(abs((d - t).days) >= SPACING_D for t in taken):
-            keep.append(row)
-            taken.append(d)
-    return pd.DataFrame(keep)
 
 
 def plot(daily, plant):

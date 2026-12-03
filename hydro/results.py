@@ -176,9 +176,10 @@ def loss_by_day(plant, inputs, perfect, other):
 def segment_losses(cases, plants, inputs, daily):
     """Loss against perfect foresight for every other case that has a perfect-foresight case with
     the same settings: one row per case and segment, where the splits are the whole period ("all"),
-    water_year, day_kind, season and period (storm windows in spring, storm windows in the rest of
-    the year, and the other days). A run with an NWM case is also split by nwm_version, the model
-    behind the forecast in hand when each day's schedule was fixed, for every case alike.
+    water_year, day_kind, season, storm (storm windows and the other days) and period (the same,
+    with spring's storm windows apart from the rest of the year's). A run with an NWM case is also
+    split by nwm_version, the model behind the forecast in hand when each day's schedule was fixed,
+    for every case alike.
     loss_share_pct is the segment's part of its case's loss.
     """
     with_nwm = (cases["forecast"] == "nwm").any()
@@ -192,9 +193,11 @@ def segment_losses(cases, plants, inputs, daily):
         by_day = loss_by_day(plants[case], inputs, daily.loc[perfect[tuple(settings[others])]], daily.loc[case])
         days = by_day.index
         day_kind, season = kinds.reindex(days).to_numpy(), days.month.map(SEASONS)
-        storms = np.where(season == "Mar-May", "storms Mar-May", "storms Jun-Feb")  # spring's are melt surges
+        in_storm = day_kind != "other days"
+        by_season = np.where(season == "Mar-May", "storms Mar-May", "storms Jun-Feb")  # spring's are melt surges
         splits = {"all": "all", "water_year": water_year(days).astype(str), "day_kind": day_kind, "season": season,
-                  "period": np.where(day_kind == "other days", "other days", storms)}
+                  "storm": np.where(in_storm, "storm windows", "other days"),
+                  "period": np.where(in_storm, by_season, "other days")}
         if with_nwm:
             splits["nwm_version"] = nwm_versions(plants[case], days - pd.Timedelta(hours=settings["lead_h"]))
         for split, labels in splits.items():

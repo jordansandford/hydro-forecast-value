@@ -7,7 +7,8 @@
     segments  loss against perfect foresight for every case of the run, over the whole period and
               split by water year, kind of day, season and, in a run with NWM, model version (a table)
     sweep     loss against pond size: over all days, for each period, and the all-days loss
-              stacked by period; with the segments table it is drawn from
+              stacked by period; with the segments table it is drawn from. --split storm shows
+              the storm windows as one period, in a file of its own
     tornado   loss for each case of the run that changes its first case, one row per setting changed
 
 hourly, daily and years use only the cases that share the first case's settings (other than the
@@ -28,12 +29,16 @@ from hydro.results import SETTINGS, daily_adjusted_revenue, loss_by_day, read_ca
 from hydro.settings import RESULTS
 from hydro.simulate import WHOLE_PERIOD, inputs_for_run
 
-BLUE, ORANGE, AQUA = "#2a78d6", "#eb6834", "#1baf7a"
+BLUE, ORANGE, AQUA, RUST = "#2a78d6", "#eb6834", "#1baf7a", "#a8421a"
 DARK, GRID, SHADE = "#52514e", "#8a8984", "#e6e5e1"
 COLORS = {"perfect": BLUE, "persistence": ORANGE, "nwm": AQUA}
 LABELS = {"perfect": "Perfect / actual", "persistence": "Persistence", "nwm": "NWM"}
-PERIODS = {"other days": ("Other days", GRID), "storms Jun-Feb": ("Storm windows, June–February", "#a8421a"),
-           "storms Mar-May": ("Storm windows, March–May", BLUE)}
+# The periods a sweep can show, by the split of segment_losses they come from: each one's label and colour.
+SWEEP_PERIODS = {
+    "period": {"other days": ("Other days", GRID), "storms Jun-Feb": ("Storm windows, June–February", RUST),
+               "storms Mar-May": ("Storm windows, March–May", BLUE)},
+    "storm": {"other days": ("Other days", GRID), "storm windows": ("Storm windows", RUST)},
+}
 # The settings a tornado shows, top to bottom, each with its row title and how a value of it reads.
 ROWS = {"forecast_components": ("Inflow that is forecast", "{:.0%}"), "lead_h": ("Schedule fixed ahead", "{} h"),
         "known_days": ("Dam releases known", "{} d"), "forecast_days": ("Forecast covers", "{} d"),
@@ -48,6 +53,8 @@ def main():
     ap.add_argument("config")
     ap.add_argument("figure", choices=FIGURES)
     ap.add_argument("--name", nargs="+", default=["scratch"], help="the run to draw from; a tornado takes several, a panel each")
+    ap.add_argument("--split", choices=SWEEP_PERIODS, default="period",
+                    help="the periods a sweep shows: storm windows by season beside the other days, or (storm) as one")
     args = ap.parse_args()
 
     draw, rows_per, ending = FIGURES[args.figure]
@@ -67,7 +74,9 @@ def main():
     elif args.figure == "tornado":
         draw([read_cases(RESULTS / f"{n}.csv") for n in args.name], inputs, path)
     elif args.figure == "sweep":
-        draw(cases, plants, inputs, rows, path, own["model"]["storage_days"])
+        if args.split != ap.get_default("split"):
+            path = path.with_stem(f"{path.stem}_{args.split}")
+        draw(cases, plants, inputs, rows, path, RESULTS / f"{name}_segments.csv", own["model"]["storage_days"], args.split)
     else:
         others = [c for c in SETTINGS if c != "forecast"]
         shown = cases.index[(cases[others] == cases[others].iloc[0]).all(axis=1) & (cases["forecast"] != WHOLE_PERIOD)]
@@ -188,23 +197,23 @@ def table_segments(cases, plants, inputs, daily, path):
     print(whole.to_string(index=False, float_format=lambda x: f"{x:,.2f}"))
 
 
-def plot_sweep(cases, plants, inputs, daily, path, own_days):
+def plot_sweep(cases, plants, inputs, daily, path, segments_path, own_days, split):
     """Persistence loss against pond size, for the cases that share the first one's other settings;
     the run's other settings are left to its tables.
     Left: all days, as a share of perfect-foresight revenue (the period scored as one), with the
     range across water years (each scored at its own μ).
-    Middle: each period, as a share of that period's own revenue.
+    Middle: each period of SWEEP_PERIODS[split], as a share of that period's own revenue.
     Right: the all-days loss again, stacked by the period it falls in.
-    The dotted line is the plant's own pond, of own_days days.
+    The dotted line is the plant's own pond, of own_days days. The segments table goes to segments_path.
     """
     table = segment_losses(cases, plants, inputs, daily)
-    table.to_csv(path.with_name(path.stem.removesuffix("sweep") + "segments.csv"), index=False)
+    table.to_csv(segments_path, index=False)
     fixed = [c for c in SETTINGS if c != "storage_days"]
     first = table.iloc[0][fixed]
     rows = table[(table[fixed] == first).all(axis=1)]
     whole = cases[(cases[fixed] == first).all(axis=1)].set_index("storage_days")["loss_pct"].sort_index()
     years = rows[rows["split"] == "water_year"].pivot(index="storage_days", columns="segment", values="loss_pct")
-    by_period = rows[rows["split"] == "period"]
+    by_period = rows[rows["split"] == split]
     own = by_period.pivot(index="storage_days", columns="segment", values="loss_pct")
     usd = by_period.pivot(index="storage_days", columns="segment", values="loss_usd")
     part = usd.div(usd.sum(axis=1), axis=0).mul(whole, axis=0)  # each period's part of the all-days loss
@@ -218,7 +227,7 @@ def plot_sweep(cases, plants, inputs, daily, path, own_days):
         ax[0].set_ylabel("Persistence loss (%)")
 
         below = pd.Series(0.0, index=part.index)
-        for period, (label, color) in PERIODS.items():
+        for period, (label, color) in SWEEP_PERIODS[split].items():
             ax[1].plot(own[period], color=color, lw=1.6, marker="o", ms=2, label=label)
             ax[2].fill_between(part.index, below, below + part[period], color=color, alpha=0.6, lw=0)
             below = below + part[period]

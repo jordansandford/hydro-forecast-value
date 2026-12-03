@@ -13,6 +13,7 @@ BASE = {
     "end": "2026-09-30",                     # last simulated day
     "forecast": ["perfect", "persistence"],  # the cases a run compares
     "releases": "off",                       # "on" adds the recreational releases on the plant's calendar
+    "error_scale": 1.0,                      # multiplies a forecast's error: a plan sees actual + this × (forecast − actual)
     "window_days": 7,                        # days each daily solve plans
     "forecast_days": 7,                      # days of the window the forecast covers
     "known_days": 7,                         # days of the window upstream releases are known

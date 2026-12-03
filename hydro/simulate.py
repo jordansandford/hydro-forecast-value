@@ -140,14 +140,15 @@ def two_settlement_revenue(plant, lmp_da, lmp_rt, q_plan, q):
 
 
 def run_rolling(plant, inputs, start, end, forecast, window_days, forecast_days, known_days, price_days,
-                forecast_components, releases, mu_scale, lead_h, settlement, solver="highs"):
+                forecast_components, releases, mu_scale, lead_h, settlement, error_scale, solver="highs"):
     """Simulate daily rolling operation from `start` to `end` (inclusive days).
 
     inputs are those of inputs_for_run, for the longest window and lead run on them.
     forecast_components names the inflow components the forecast must predict; the others are
     known. A forecast component is planned on its seasonal mean after the window's first
     forecast_days days, a known one after its first known_days, and prices on the past year's
-    mean after the first price_days. mu_scale multiplies μ in the solves only. Each day's
+    mean after the first price_days. mu_scale multiplies μ in the solves only. error_scale
+    multiplies the forecast's error (hydro.forecasts). Each day's
     schedule is fixed lead_h hours before the day starts, on the forecast made then, and its
     plan starts from the pond level projected then (the first day starts from the run's given
     level). settlement is one of SETTLEMENTS; two-settlement needs real-time prices for every
@@ -179,7 +180,7 @@ def run_rolling(plant, inputs, start, end, forecast, window_days, forecast_days,
             raise ValueError(f"no real-time prices to settle {t0.date()}")
         fc_from_fixing = inflow_forecast(plant, inputs, t0 - pd.Timedelta(hours=lead_h), lead_h + H, forecast,
                                          lead_h + 24 * forecast_days, lead_h + 24 * known_days, seasonal,
-                                         forecast_components)
+                                         forecast_components, error_scale)
         inflow_fc = fc_from_fixing[lead_h:]
         release_flow = release_all.loc[window.index].to_numpy()
         past = past_price(inputs, t0)

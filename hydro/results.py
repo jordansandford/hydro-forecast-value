@@ -9,24 +9,28 @@ import time
 import numpy as np
 import pandas as pd
 
-from hydro.forecasts import nwm_versions
+from hydro.forecasts import nwm_versions, running_errors
 from hydro.inputs import day_kinds, forecast_columns, storm_windows, water_year
 from hydro.plant import CFS_H_PER_AF
 from hydro.simulate import WHOLE_PERIOD, run_rolling, run_whole_period, water_value
 
 # The columns that identify a case in a results table.
-SETTINGS = ["plant", "start", "end", "forecast", "window_days", "forecast_days", "known_days", "price_days",
+SETTINGS = ["plant", "start", "end", "forecast", "error_scale", "window_days", "forecast_days", "known_days", "price_days",
             "forecast_components", "releases", "mu_scale", "storm_scale", "spring_storm_scale", "storage_days", "lead_h",
             "settlement"]
+# What a case shares with the perfect-foresight case it is measured against: every setting but its
+# forecast and that forecast's error.
+SHARED = [c for c in SETTINGS if c not in ("forecast", "error_scale")]
 SEASONS = dict(zip([12, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], ["Dec-Feb"] * 3 + ["Mar-May"] * 3 + ["Jun-Aug"] * 3 + ["Sep-Nov"] * 3))
 
 
-def case_settings(plant, start, end, forecast, window_days, forecast_days, known_days, price_days, forecast_components,
-                  releases, mu_scale, lead_h, settlement):
+def case_settings(plant, start, end, forecast, error_scale, window_days, forecast_days, known_days, price_days,
+                  forecast_components, releases, mu_scale, lead_h, settlement):
     """A case as the results tables identify it: one value per column of SETTINGS.
 
     price_days None is the whole window. forecast_components is names joined by "+", or None for
-    those the plant config marks; it is stored in the config's order.
+    those the plant config marks; it is stored in the config's order. Perfect foresight and the
+    whole-period LP have no error to scale: theirs is stored as 1.
     """
     names = [c["name"] for c in plant["inflow"]["components"]]
     chosen = forecast_columns(plant) if forecast_components is None else forecast_components.split("+")
@@ -39,6 +43,7 @@ def case_settings(plant, start, end, forecast, window_days, forecast_days, known
         "start": str(pd.Timestamp(start).date()),
         "end": str(pd.Timestamp(end).date()),
         "forecast": forecast,
+        "error_scale": 1.0 if forecast in ("perfect", WHOLE_PERIOD) else error_scale,
         "window_days": window_days,
         "forecast_days": forecast_days,
         "known_days": known_days,
@@ -69,7 +74,7 @@ def run_case(plant, inputs, case):
         hourly, log = run_rolling(plant, inputs, case["start"], case["end"], case["forecast"], case["window_days"],
                                   case["forecast_days"], case["known_days"], case["price_days"],
                                   case["forecast_components"].split("+"), case["releases"], case["mu_scale"],
-                                  case["lead_h"], case["settlement"])
+                                  case["lead_h"], case["settlement"], case["error_scale"])
     daily = daily_totals(hourly, log)
     row = {
         **case,
@@ -89,12 +94,11 @@ def read_cases(path):
 
 def loss_vs_perfect(table):
     """Add loss_usd and loss_pct: storage-adjusted revenue below the perfect-foresight case that
-    shares every other setting (NaN where there is none). A WHOLE_PERIOD case's is negative: what
+    shares the SHARED settings (NaN where there is none). A WHOLE_PERIOD case's is negative: what
     rolling perfect foresight falls short of it."""
-    others = [c for c in SETTINGS if c != "forecast"]
-    perfect = table[table["forecast"] == "perfect"].set_index(others)["adj_revenue"]
+    perfect = table[table["forecast"] == "perfect"].set_index(SHARED)["adj_revenue"]
     out = table.drop(columns=["loss_usd", "loss_pct"], errors="ignore")
-    reference = perfect.reindex(pd.MultiIndex.from_frame(out[others])).to_numpy()
+    reference = perfect.reindex(pd.MultiIndex.from_frame(out[SHARED])).to_numpy()
     out["loss_usd"] = reference - out["adj_revenue"]
     out["loss_pct"] = 100 * out["loss_usd"] / reference
     return out
@@ -179,13 +183,12 @@ def loss_by_day(plant, inputs, perfect, other):
 
 
 def paired_cases(cases):
-    """Every case of a run that has a perfect-foresight case with the same other settings, beside
+    """Every case of a run that has a perfect-foresight case with the same SHARED settings, beside
     it: (the case, its row, the perfect-foresight case)."""
-    others = [c for c in SETTINGS if c != "forecast"]
-    perfect = {tuple(row): case for case, row in cases.loc[cases["forecast"] == "perfect", others].iterrows()}
+    perfect = {tuple(row): case for case, row in cases.loc[cases["forecast"] == "perfect", SHARED].iterrows()}
     for case, settings in cases[~cases["forecast"].isin(["perfect", WHOLE_PERIOD])].iterrows():
-        if tuple(settings[others]) in perfect:
-            yield case, settings, perfect[tuple(settings[others])]
+        if tuple(settings[SHARED]) in perfect:
+            yield case, settings, perfect[tuple(settings[SHARED])]
 
 
 def segment_losses(cases, plants, inputs, daily):
@@ -237,14 +240,20 @@ def mean_around(by_day, days, before, after):
 def storm_losses(cases, plants, inputs, daily):
     """Loss against perfect foresight by storm window for each of paired_cases: one row per case
     and window that the case's period touches, with the window as storm_windows describes it, the
-    season of its day of highest natural inflow, and its part of loss_by_day. loss_share_pct is
-    the window's part of its case's loss."""
+    season of its day of highest natural inflow, and its part of loss_by_day. error_days is the
+    largest of the case's running_errors on the window's days, in days of mean inflow, the unit
+    of storage_days. loss_share_pct is the window's part of its case's loss."""
     windows, window = storm_windows(plants[cases.index[0]], inputs)  # pond size does not enter
     windows.insert(windows.columns.get_loc("peak_day"), "season", windows["peak_day"].dt.month.map(SEASONS))
-    tables = []
+    tables, errors = [], {}
     for case, settings, perfect in paired_cases(cases):
         by_day = loss_by_day(plants[case], inputs, daily.loc[perfect], daily.loc[case])
-        sums = by_day.groupby(window.reindex(by_day.index)).sum()
+        in_window = window.reindex(by_day.index)
+        made = settings["forecast"], settings["lead_h"], settings["forecast_components"], settings["error_scale"]
+        if made not in errors:  # pond size does not enter
+            errors[made] = running_errors(plants[case], inputs, by_day.index, made[0], made[1], made[2].split("+"), made[3])
+        error_days = errors[made].groupby(in_window).max() / (24 * plants[case]["model"]["mean_inflow_cfs"])
+        sums = by_day.groupby(in_window).sum().assign(error_days=error_days)
         table = windows.drop(columns="peak_day").join(sums, how="inner").reset_index()
         table.insert(table.columns.get_loc("loss_usd") + 1, "loss_pct", 100 * table["loss_usd"] / table["perfect_usd"])
         table["loss_share_pct"] = 100 * table["loss_usd"] / by_day["loss_usd"].sum()

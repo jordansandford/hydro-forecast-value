@@ -132,6 +132,14 @@ def main():
     results += [check("persistence upstream gauge", inflow_forecast(two_rivers, flows, hours[30], 4, "persistence"),
                       [40, 41, 29.5, 29.5])]
 
+    # 13b. The same forecast with half its error: the hours already read are unchanged, and the two
+    #      after them sit halfway between the 19.5 and the arrivals 32 and 33, at 25.75 and 26.25.
+    #      With the 10: [40, 41, 35.75, 36.25]. With none of its error it is the arrivals.
+    results += [check("persistence with half its error",
+                      inflow_forecast(two_rivers, flows, hours[30], 4, "persistence", error_scale=0.5), [40, 41, 35.75, 36.25])]
+    results += [check("persistence with none of its error",
+                      inflow_forecast(two_rivers, flows, hours[30], 4, "persistence", error_scale=0.0), [40, 41, 42, 43])]
+
     # 14. The same forecast covering 3 hours of the 4: after them the upstream component is its seasonal
     #     mean of 5 and the local one its 7, so the last hour is 12 whatever the method: [40, 41, 29.5, 12].
     seasonal = pd.DataFrame({"upstream": 5.0, "local": 7.0}, index=hours)

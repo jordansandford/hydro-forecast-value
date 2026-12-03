@@ -34,6 +34,7 @@ def load_plant(path, storage_days=None, mean_inflow_cfs=None, storm_scale=1.0, s
         storage_days = v_max / (24 * mean_inflow_cfs)
 
     plant["model"] = {
+        "mean_inflow_cfs": mean_inflow_cfs,
         "storage_days": storage_days,
         "storm_scale": storm_scale,
         "spring_storm_scale": spring_storm_scale,

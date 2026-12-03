@@ -15,6 +15,9 @@ of the window, so those hours use actual values and the forecast starts after th
 A plan that looks further than the forecast, or than what is known of upstream flow, ends on
 seasonal means: past its last covered hour a component is the mean for that time of year, the
 same whatever the forecast method.
+
+A forecast's error can be scaled: the plan then sees actual + error_scale × (forecast − actual),
+which is the forecast itself at 1 and perfect foresight at 0.
 """
 
 from functools import lru_cache
@@ -30,13 +33,15 @@ FORECASTS = ("perfect", "persistence", "nwm")
 CFS_PER_CMS = 35.3147
 
 
-def inflow_forecast(plant, inputs, t0, hours, forecast, forecast_h=None, known_h=None, seasonal=None, components=None):
+def inflow_forecast(plant, inputs, t0, hours, forecast, forecast_h=None, known_h=None, seasonal=None, components=None,
+                    error_scale=1.0):
     """Total inflow forecast (cfs) for the `hours` hours starting at t0, made with data through t0 − 1 h.
 
     The forecast covers the first forecast_h of those hours and the known components are known
     for the first known_h (each all of them if None). Past its hours a component is its seasonal
     mean (`seasonal`: one column per component, for the hours of `inputs`). `components` names
     the ones the forecast must predict, the rest being known (those the plant config marks if None).
+    error_scale multiplies the method's error in the hours it forecasts, floored at no flow.
     """
     if forecast not in FORECASTS:
         raise ValueError(f"unknown forecast {forecast!r}; use one of {FORECASTS}")
@@ -63,8 +68,24 @@ def inflow_forecast(plant, inputs, t0, hours, forecast, forecast_h=None, known_h
         else:
             ahead = c["scale"] * nwm_hourly(c["nwm_feature_id"], t0, covered - read_h)
         total[:read_h] += arriving[:read_h]
-        total[read_h:covered] += ahead
+        if error_scale == 1:
+            total[read_h:covered] += ahead
+        else:
+            total[read_h:covered] += np.maximum(arriving[read_h:] + error_scale * (ahead - arriving[read_h:]), 0.0)
     return total
+
+
+def running_errors(plant, inputs, days, forecast, lead_h, components=None, error_scale=1.0):
+    """For each of `days`, the furthest the forecast behind its schedule would carry the pond from
+    its plan during the day: the largest size, over the day's hours, of the running sum of forecast
+    less actual inflow since the schedule was fixed, lead_h hours before the day (cfs·h)."""
+    errors = []
+    for day in days:
+        t0 = day - pd.Timedelta(hours=lead_h)
+        ahead = inflow_forecast(plant, inputs, t0, lead_h + 24, forecast, components=components, error_scale=error_scale)
+        actual = inputs.loc[t0: t0 + pd.Timedelta(hours=lead_h + 23), "inflow"].to_numpy()
+        errors.append(np.abs(np.cumsum(ahead - actual))[lead_h:].max())
+    return pd.Series(errors, index=days)
 
 
 def nwm_cycle(t0):

@@ -72,22 +72,31 @@ def water_year(index):
 
 
 def natural_rise(plant, inputs):
-    """Change from the day before in the daily mean of the forecast components (cfs)."""
-    return inputs[forecast_columns(plant)].sum(axis=1).resample("D").mean().diff()
+    """For each hour, the mean of the forecast components over the 24 hours from it less their
+    mean over the 24 hours before it (cfs)."""
+    mean_24h = inputs[forecast_columns(plant)].sum(axis=1).rolling(24).mean()  # over the 24 hours ending with each hour
+    return mean_24h.shift(-23) - mean_24h.shift(1)
 
 
 def storm_days(plant, inputs):
     """True for each day of `inputs` in a storm window, judged on natural inflow alone.
 
-    A storm day is one whose natural inflow rises from the day before by more than the
-    STORM_RISE_QUANTILE of the rises on the days of REFERENCE_PERIOD. Its window runs from
-    STORM_DAYS_BEFORE days earlier, when foresight can still make room, to STORM_DAYS_AFTER days later.
+    A storm is a run of hours whose natural_rise is above the STORM_RISE_QUANTILE of that rise over
+    the hours of REFERENCE_PERIOD. Its window runs from STORM_DAYS_BEFORE days before the day of
+    its steepest hour, when foresight can still make room, to STORM_DAYS_AFTER days after the day
+    natural inflow then peaks.
     """
     first, last = REFERENCE_PERIOD
-    record = build_inputs(plant, pd.Timestamp(first) - pd.Timedelta(days=1), last)  # a day early, for the first rise
-    storm = natural_rise(plant, inputs) > natural_rise(plant, record).loc[first:last].quantile(STORM_RISE_QUANTILE)
-    shifts = range(-STORM_DAYS_BEFORE, STORM_DAYS_AFTER + 1)
-    return pd.concat([storm.shift(k, fill_value=False) for k in shifts], axis=1).any(axis=1)
+    day = pd.Timedelta(days=1)
+    record = build_inputs(plant, (pd.Timestamp(first) - day).date(), (pd.Timestamp(last) + day).date())  # a day either side, for the end rises
+    natural, rise = inputs[forecast_columns(plant)].sum(axis=1), natural_rise(plant, inputs)
+    above = rise > natural_rise(plant, record).loc[first:last].quantile(STORM_RISE_QUANTILE)
+    in_window = pd.Series(False, index=pd.date_range(inputs.index[0].normalize(), inputs.index[-1].normalize(), freq="D"))
+    for _, storm in rise[above].groupby((above != above.shift(fill_value=False)).cumsum()[above]):
+        steepest = storm.idxmax()
+        peak = natural.loc[steepest: storm.index[-1] + day].idxmax()  # a rise looks 24 hours ahead of its hour
+        in_window.loc[steepest.normalize() - STORM_DAYS_BEFORE * day: peak.normalize() + STORM_DAYS_AFTER * day] = True
+    return in_window
 
 
 def day_kinds(plant, inputs):

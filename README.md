@@ -48,8 +48,10 @@ python -m scripts.figures config/wilder.yaml years --name base
 # change a setting: a flag overrides the base case for one run, here schedules fixed at midnight
 python -m scripts.run config/wilder.yaml --name midnight --lead-h 0
 
-# sweep a setting: a flag given several values runs each, here pond sizes in days of mean inflow,
-# planned 30 days ahead; then the loss against pond size
+# sweep a setting: a flag given several values runs each, here pond sizes in days of mean inflow;
+# then the loss against pond size. A pond of more than about a day of storage needs the 30-day
+# window: on the base's 7 days a plan cannot see far enough to use it, and the result measures
+# the window, not the forecast
 python -m scripts.run config/wilder.yaml --name ponds --window-days 30 --storage-days 0.1 0.5 2 10
 python -m scripts.figures config/wilder.yaml sweep --name ponds
 

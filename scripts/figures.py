@@ -2,7 +2,9 @@
 
     hourly    price, natural inflow, outflow and pond level by hour, one line per forecast (a run
               made with --hourly)
-    daily     natural inflow and the perfect − persistence revenue gap by day
+    daily     inflow by day, and the loss adding up over the run with the part in storm windows
+    months    by month of the year: mean inflow, the loss in dollars with the part in storm windows,
+              and the loss as a share of the month's revenue, each with every water year's value
     years     loss against perfect foresight by water year, with the part on storm days (a table)
     segments  loss against perfect foresight for every case of the run, over the whole period and
               split by water year, kind of day, season and, in a run with NWM, model version (a table)
@@ -13,9 +15,11 @@
               the storm windows as one period, in a file of its own. --by names a setting the
               run also varies and draws a line for each of its values, in the panels of --panels
     tornado   loss for each case of the run that changes its first case, one row per setting changed
+    window    what a planning window costs against pond size, a line per window: rolling perfect
+              foresight's shortfall from one LP over the whole period, and the persistence loss
 
-hourly, daily and years use only the cases that share the first case's settings (other than the
-forecast).
+hourly, daily, months and years use only the cases that share the first case's settings (other
+than the forecast).
 """
 
 import argparse
@@ -89,6 +93,8 @@ def main():
         draw(cases, plants, inputs, rows, path)
     elif args.figure == "tornado":
         draw([read_cases(RESULTS / f"{n}.csv") for n in args.name], inputs, path)
+    elif args.figure == "window":
+        draw(cases, path, own["model"]["storage_days"])
     elif args.figure == "around":
         draw(cases, plants, inputs, rows, path, own["model"]["storage_days"])
     elif args.figure == "sweep":
@@ -165,23 +171,96 @@ def plot_hourly(plant, inputs, runs, path):
 
 
 def plot_daily(plant, inputs, runs, path):
+    """The run as a time series, storm windows shaded. Top: inflow by day, with the part a forecast
+    must predict and the turbine capacity. Bottom: each forecast's loss against perfect foresight
+    adding up over the run, and dashed the part of it that falls in storm windows; the gap
+    between the two is the other days.
+    """
     perfect = runs["perfect"]
-    gap = daily_adjusted_revenue(plant, inputs, perfect) - daily_adjusted_revenue(plant, inputs, runs["persistence"])
-    natural = inputs[forecast_columns(plant)].sum(axis=1).resample("D").mean().reindex(perfect.index)
+    days = perfect.index
+    daily = inputs.resample("D").mean(numeric_only=True).reindex(days)
+    storm = storm_days(plant, inputs).reindex(days, fill_value=False)
+    edges = storm.astype(int).diff().fillna(int(storm.iloc[0]))
+    windows = zip(days[edges == 1], [*days[edges == -1], days[-1] + pd.Timedelta(days=1)])
 
-    fig, ax = plt.subplots(2, 1, figsize=(10, 5.5), sharex=True)
-    ax[0].plot(natural.index, natural, color=DARK, lw=1.2)
-    ax[0].set(title="Natural inflow (daily mean)", ylabel="cfs")
-    ax[1].bar(gap.index, gap, width=1.0, color=BLUE)
-    ax[1].axhline(0, color=DARK, lw=0.8)
-    ax[1].set(title="Daily revenue gap, perfect foresight − persistence (storage-adjusted)", ylabel="$")
-    ax[1].xaxis.set_major_formatter(mdates.DateFormatter("%b"))
-    for a in ax:
-        a.grid(alpha=0.2)
-        a.spines[["top", "right"]].set_visible(False)
-    fig.tight_layout()
-    fig.savefig(path, dpi=150, bbox_inches="tight")
-    plt.close(fig)
+    with plt.rc_context({"font.size": 8}):
+        fig, ax = plt.subplots(2, 1, figsize=(PAGE_WIDTH[0], 4.4), sharex=True, layout="constrained")
+        for first, after in windows:
+            for a in ax:
+                a.axvspan(first, after, color=SHADE, lw=0)
+        ax[0].plot(days, daily["inflow"] / 1e3, color=GRID, lw=0.7, label="Inflow")
+        ax[0].plot(days, daily[forecast_columns(plant)].sum(axis=1) / 1e3, color=BLUE, lw=0.7, label="Of which forecast")
+        ax[0].axhline(plant["model"]["q_max"] / 1e3, color=DARK, lw=0.8, ls=":", label="Turbine capacity")
+        ax[0].set_ylabel("Daily mean flow\n(thousand cfs)")
+        ax[0].legend(loc="lower right", bbox_to_anchor=(1, 1), ncols=3, frameon=False)
+        for forecast, other in runs.items():
+            if forecast == "perfect":
+                continue
+            loss = loss_by_day(plant, inputs, perfect, other)["loss_usd"] / 1e3
+            ax[1].plot(days, loss.cumsum(), color=COLORS[forecast], lw=1.4, label=f"{LABELS[forecast]}: all days")
+            ax[1].plot(days, loss.where(storm, 0.0).cumsum(), color=COLORS[forecast], lw=1, ls="--", label="in storm windows")
+        ax[1].set_ylabel("Loss so far\n($ thousand)")
+        ax[1].legend(loc="upper left", frameon=False)
+        ax[1].set_xlim(days[0], days[-1])
+        for a in ax:
+            a.grid(alpha=0.2)
+            a.spines[["top", "right"]].set_visible(False)
+        fig.legend([Patch(color=SHADE)], ["Storm window"], loc="outside lower center", frameon=False)
+        fig.savefig(path, dpi=300)
+        plt.close(fig)
+
+
+def plot_months(plant, inputs, runs, path):
+    """The year's shape, from the run's first month on, for the first forecast that is not perfect.
+    Top: mean inflow, with the part a forecast must predict and the turbine capacity. Middle: the
+    loss that falls in the month, a mean over the water years, split into storm windows and other
+    days. Bottom: that loss as a share of the month's perfect-foresight revenue, pooled over the
+    years. A dash marks each water year's own value.
+    """
+    perfect = runs["perfect"]
+    forecast = next(f for f in runs if f != "perfect")
+    by_day = loss_by_day(plant, inputs, perfect, runs[forecast])
+    days = by_day.index
+    storm = storm_days(plant, inputs).reindex(days, fill_value=False)
+    order = [(days[0].month + i - 1) % 12 + 1 for i in range(12)]
+    by_year_and_month = [water_year(days), days.month]
+    loss = by_day["loss_usd"].groupby(by_year_and_month).sum().unstack()[order] / 1e3
+    in_storms = by_day["loss_usd"].where(storm, 0.0).groupby(by_year_and_month).sum().unstack()[order] / 1e3
+    revenue = by_day["perfect_usd"].groupby(by_year_and_month).sum().unstack()[order] / 1e3
+    flows = inputs.loc[days[0]: days[-1] + pd.Timedelta(hours=23)]
+    by_month = flows.groupby(flows.index.month)
+    x = range(12)
+
+    def each_year(a, values):
+        for i, month in enumerate(order):
+            a.plot([i] * len(values), values[month], ls="", marker="_", ms=7, color=DARK, alpha=0.6,
+                   label="Each water year" if i == 0 else None)
+
+    with plt.rc_context({"font.size": 8}):
+        fig, ax = plt.subplots(3, 1, figsize=(PAGE_WIDTH[0], 5.6), sharex=True, layout="constrained", height_ratios=[1, 1.4, 1.4])
+        ax[0].bar(x, by_month["inflow"].mean()[order] / 1e3, color=GRID, width=0.7, label="Inflow")
+        ax[0].bar(x, by_month[forecast_columns(plant)].mean().sum(axis=1)[order] / 1e3, color=BLUE, width=0.7, label="Of which forecast")
+        ax[0].axhline(plant["model"]["q_max"] / 1e3, color=DARK, lw=0.8, ls=":", label="Turbine capacity")
+        ax[0].set_ylabel("Mean flow\n(thousand cfs)")
+        ax[0].legend(loc="lower right", bbox_to_anchor=(1, 1), ncols=3, frameon=False)
+
+        other = (loss - in_storms).mean()
+        ax[1].bar(x, other, color=GRID, width=0.7, label="Other days")
+        ax[1].bar(x, in_storms.mean(), bottom=other, color=RUST, width=0.7, label="Storm windows")
+        each_year(ax[1], loss)
+        ax[1].set_ylabel(f"{LABELS[forecast]} loss in the month\n($ thousand, mean of the years)")
+        ax[1].legend(loc="upper right", ncols=3, frameon=False)
+
+        ax[2].bar(x, 100 * loss.sum() / revenue.sum(), color=COLORS[forecast], width=0.7)
+        each_year(ax[2], 100 * loss / revenue)
+        ax[2].set_ylabel("Loss in the month\n(% of its revenue)")
+        ax[2].set_xticks(x, [pd.Timestamp(2001, month, 1).strftime("%b") for month in order])
+        for a in ax:
+            a.axhline(0, color=DARK, lw=0.6)
+            a.grid(axis="y", alpha=0.2)
+            a.spines[["top", "right"]].set_visible(False)
+        fig.savefig(path, dpi=300)
+        plt.close(fig)
 
 
 def table_years(plant, inputs, runs, path):
@@ -365,6 +444,41 @@ def plot_sweep_by(cases, plants, inputs, daily, path, segments_path, own_days, s
         plt.close(fig)
 
 
+def plot_window(cases, path, own_days):
+    """What a planning window costs, against pond size, with a line for each window of the run.
+    Left: what rolling perfect foresight falls short of one LP over the whole period, the most any
+    plan can earn, as a share of that; dotted, the persistence loss on the longest window, which
+    is what the study measures. Right: the persistence loss. A window is long enough for a pond
+    where its shortfall is small beside the loss and its loss sits on a longer window's.
+    """
+    adj = cases.pivot(index="storage_days", columns=["forecast", "window_days"], values="adj_revenue")
+    shortfall = 100 * (1 - adj["perfect"].div(adj[WHOLE_PERIOD].max(axis=1), axis=0))  # the LP is the same on every window
+    loss = cases[cases["forecast"] == "persistence"].pivot(index="storage_days", columns="window_days", values="loss_pct")
+    windows = sorted(shortfall.columns)
+    shades = {w: tuple(c + 0.7 * (1 - i / max(len(windows) - 1, 1)) * (1 - c) for c in mcolors.to_rgb(BLUE))
+              for i, w in enumerate(windows)}  # a longer window is darker
+
+    with plt.rc_context({"font.size": 8}):
+        fig, ax = plt.subplots(1, 2, figsize=(PAGE_WIDTH[0], 3.2), layout="constrained")
+        for w in windows:
+            ax[0].plot(shortfall[w].dropna(), color=shades[w], lw=1.6, marker="o", ms=2.5, label=f"{w}-day window")
+            if w in loss:
+                ax[1].plot(loss[w].dropna(), color=shades[w], lw=1.6, marker="o", ms=2.5)
+        measured = loss[max(loss.columns)].dropna()
+        ax[0].plot(measured, color=DARK, lw=1, ls="--", label=f"Persistence loss, {max(loss.columns)}-day window")
+        ax[0].set_yscale("log")
+        ax[0].set_title("Rolling perfect foresight below one LP\nover the whole period (% of its revenue)", loc="left", fontsize=8)
+        ax[1].set_title("Persistence loss\n(% of perfect-foresight revenue)", loc="left", fontsize=8)
+        handles, labels = ax[0].get_legend_handles_labels()
+        fig.legend([*handles, Line2D([], [], color=DARK, lw=0.8, ls=":")], [*labels, "Current pond"], loc="outside lower center",
+                   ncols=3, frameon=False)
+        pond_axes(ax, shortfall.index.max(), own_days)
+        ax[0].set_xlim(0.3, shortfall.index.max())
+        ax[1].set_xlim(0.3, shortfall.index.max())
+        fig.savefig(path, dpi=300)
+        plt.close(fig)
+
+
 def tornado_cases(cases, inputs):
     """The persistence cases of a run as a tornado reads them. The first is the base. Every other
     sits in the row of the first setting of ROWS it changes, with a label that gives its value
@@ -452,9 +566,11 @@ def plot_tornado(runs, inputs, path):
 
 
 FIGURES = {"hourly": (plot_hourly, "hourly", ".png"), "daily": (plot_daily, "daily", ".png"),
+           "months": (plot_months, "daily", ".png"),
            "years": (table_years, "daily", ".csv"), "segments": (table_segments, "daily", ".csv"),
            "storms": (table_storms, "daily", ".csv"), "around": (table_around, "daily", ".csv"),
-           "sweep": (plot_sweep, "daily", ".png"), "tornado": (plot_tornado, "daily", ".png")}
+           "sweep": (plot_sweep, "daily", ".png"), "tornado": (plot_tornado, "daily", ".png"),
+           "window": (plot_window, "daily", ".png")}
 
 
 if __name__ == "__main__":

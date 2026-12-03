@@ -121,13 +121,15 @@ def fetch_cycle(feature_ids, cycle, threads=16):
 
 
 def archive_files(cycle):
-    """URL of each lead file of a cycle that the archive holds, by lead hour."""
+    """URL of each lead file of a cycle that the archive holds whole, by lead hour. A file far
+    smaller than the cycle's others is a broken one and is left out."""
     for folder, product in FOLDERS:
         prefix = f"nwm.{cycle:%Y%m%d}/{folder}/nwm.t{cycle:%H}z.medium_range.{product}.f"
-        listing = _request(LISTING, params={"prefix": prefix, "fields": "items(name)", "maxResults": 1000}).json()
-        names = [item["name"] for item in listing.get("items", [])]
-        if names:
-            return {int(re.search(r"\.f(\d+)\.", name).group(1)): f"{BASE}/{name}" for name in names}
+        listing = _request(LISTING, params={"prefix": prefix, "fields": "items(name,size)", "maxResults": 1000}).json()
+        sizes = {item["name"]: int(item["size"]) for item in listing.get("items", [])}
+        if sizes:
+            return {int(re.search(r"\.f(\d+)\.", name).group(1)): f"{BASE}/{name}"
+                    for name, size in sizes.items() if size > np.median(list(sizes.values())) / 2}
     return {}
 
 

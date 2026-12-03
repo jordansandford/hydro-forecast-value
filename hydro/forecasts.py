@@ -11,6 +11,10 @@ Forecast components use the chosen method:
 
 A gauge lag_h hours upstream has already measured the water that arrives in the first lag_h hours
 of the window, so those hours use actual values and the forecast starts after them.
+
+A plan that looks further than the forecast, or than what is known of upstream flow, ends on
+seasonal means: past its last covered hour a component is the mean for that time of year, the
+same whatever the forecast method.
 """
 
 from functools import lru_cache
@@ -26,8 +30,13 @@ FORECASTS = ("perfect", "persistence", "nwm")
 CFS_PER_CMS = 35.3147
 
 
-def inflow_forecast(plant, inputs, t0, hours, forecast):
-    """Total inflow forecast (cfs) for the `hours` hours starting at t0, made with data through t0 − 1 h."""
+def inflow_forecast(plant, inputs, t0, hours, forecast, forecast_h=None, known_h=None, seasonal=None):
+    """Total inflow forecast (cfs) for the `hours` hours starting at t0, made with data through t0 − 1 h.
+
+    The forecast covers the first forecast_h of those hours and the known components are known
+    for the first known_h (each all of them if None). Past its hours a component is its seasonal
+    mean (`seasonal`: one column per component, for the hours of `inputs`).
+    """
     if forecast not in FORECASTS:
         raise ValueError(f"unknown forecast {forecast!r}; use one of {FORECASTS}")
     window = inputs.loc[t0: t0 + pd.Timedelta(hours=hours - 1)]
@@ -38,17 +47,21 @@ def inflow_forecast(plant, inputs, t0, hours, forecast):
     total = np.zeros(hours)
     for c in plant["inflow"]["components"]:
         name, lag_h = c["name"], c["lag_h"]
-        arriving = window[name].to_numpy()
+        limit_h = forecast_h if name in to_forecast else known_h
+        covered = hours if limit_h is None else min(limit_h, hours)
+        if covered < hours:
+            total[covered:] += seasonal[name].loc[window.index[covered:]].to_numpy()
+        arriving = window[name].to_numpy()[:covered]
         if name not in to_forecast or forecast == "perfect":
-            total += arriving
+            total[:covered] += arriving
             continue
         measured = t0 + pd.Timedelta(hours=lag_h)  # arrivals before this hour were read at the gauge before t0
         if forecast == "persistence":
             ahead = inputs.loc[measured - pd.Timedelta(hours=PERSISTENCE_H): measured - pd.Timedelta(hours=1), name].mean()
         else:
-            ahead = c["scale"] * nwm_hourly(c["nwm_feature_id"], t0, hours - lag_h)
+            ahead = c["scale"] * nwm_hourly(c["nwm_feature_id"], t0, covered - lag_h)
         total[:lag_h] += arriving[:lag_h]
-        total[lag_h:] += ahead
+        total[lag_h:covered] += ahead
     return total
 
 

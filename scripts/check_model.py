@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 
 from hydro.forecasts import inflow_forecast
+from hydro.inputs import seasonal_mean
 from hydro.model import solve_window
 from hydro.simulate import projected_start, realize_day, two_settlement_revenue
 
@@ -101,6 +102,12 @@ def main():
     a = realize_day(tiny_plant(f_min=2), [0, 0], [2, 2], [3, 3], v0=5)
     results += [check("realize spill for min flow s", a["s"], [2, 2]), check("realize spill for min flow v", a["v"], [6, 7])]
 
+    # 10e. Real-time step with no pond (run-of-river): the turbines pass the inflow whatever the
+    #      schedule, up to their capacity of 5, and the rest spills. Plan q = 2 every hour, inflow
+    #      4, 1, 8 -> q = [4, 1, 5], s = [0, 0, 3].
+    a = realize_day(tiny_plant(v_max=0.0), [2, 2, 2], [0, 0, 0], [4, 1, 8], v0=0)
+    results += [check("realize no pond q", a["q"], [4, 1, 5]), check("realize no pond s", a["s"], [0, 0, 3])]
+
     # 11. Two-settlement revenue: schedule [0, 5] at day-ahead prices [10, 20], actual [3, 4] at
     #     real-time prices [4, 30]. Hour 1: nothing sold ahead, 3 extra at 4 = 12. Hour 2: 5 sold
     #     ahead at 20 = 100, 1 bought back at 30 -> 70.
@@ -123,6 +130,26 @@ def main():
                                             {"name": "local", "lag_h": 0, "forecast": True}]}}
     results += [check("persistence upstream gauge", inflow_forecast(two_rivers, flows, hours[30], 4, "persistence"),
                       [40, 41, 29.5, 29.5])]
+
+    # 14. The same forecast covering 3 hours of the 4: after them the upstream component is its seasonal
+    #     mean of 5 and the local one its 7, so the last hour is 12 whatever the method: [40, 41, 29.5, 12].
+    seasonal = pd.DataFrame({"upstream": 5.0, "local": 7.0}, index=hours)
+    results += [check("persistence, then seasonal means",
+                      inflow_forecast(two_rivers, flows, hours[30], 4, "persistence", 3, None, seasonal), [40, 41, 29.5, 12])]
+
+    # 14b. The local component known, not forecast, and for 2 hours only: 10, 10, then its seasonal 7.
+    #      The upstream forecast covers all 4 hours (30, 31, 19.5, 19.5): [40, 41, 26.5, 26.5].
+    known_local = {"inflow": {"components": [{"name": "upstream", "lag_h": 2, "forecast": True},
+                                             {"name": "local", "lag_h": 0, "forecast": False}]}}
+    results += [check("known for 2 hours, then its seasonal mean",
+                      inflow_forecast(known_local, flows, hours[30], 4, "persistence", 4, 2, seasonal), [40, 41, 26.5, 26.5])]
+
+    # 15. Seasonal mean from other water years only: a river at 10 through water year 2001 and 20 through
+    #     2002. A day in 2001 sees 2002's 20, a day in 2002 sees 10, and a day in 2003 sees both: 15.
+    days = pd.date_range("2000-10-01", "2002-09-30", freq="D")
+    river = pd.DataFrame({"river": np.where(days < "2001-10-01", 10.0, 20.0)}, index=days)
+    asked = pd.DatetimeIndex(["2001-03-10", "2002-03-10", "2003-03-10"])
+    results += [check("seasonal mean leaves out its own water year", seasonal_mean(river, asked)["river"], [20, 10, 15])]
 
     print(f"\n\t{sum(results)}/{len(results)} checks passed")
     if not all(results):

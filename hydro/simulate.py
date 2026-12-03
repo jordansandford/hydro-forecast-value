@@ -3,7 +3,10 @@
 For each day: forecast inflow for the window, solve the window LP, commit day 1's hourly
 schedule, play it against actual inflow (deviating only to stay within the pond
 range, and spilling only what the pond cannot hold), settle it, and start the next day from
-the realized pond level. Two-settlement pays
+the realized pond level. The forecast covers the first forecast_days days of the window and
+upstream releases are known for the first known_days; later days are planned on each
+component's seasonal mean, the same for every forecast, with prices known throughout.
+Two-settlement pays
 the schedule the day-ahead price and the deviation from it the real-time price. The schedule
 is fixed lead_h hours before the day starts, on the forecast made then and the pond level
 projected then; at midnight, with the pond level measured, when lead_h is 0.
@@ -15,22 +18,16 @@ boundary, if the turbine flow inherited from the previous day makes the window i
 previous hour is waived for that day only; such days are logged (ramp_waived).
 """
 
-import time
-
 import numpy as np
 import pandas as pd
 
 from hydro.forecasts import inflow_forecast
-from hydro.inputs import build_inputs
+from hydro.inputs import build_inputs, seasonal_inflow
 from hydro.model import InfeasibleWindow, solve_window
-from hydro.plant import CFS_H_PER_AF
 from hydro.settings import COMMIT_H, MU_LOOKBACK_DAYS, PERSISTENCE_H
 
 TOL = 1e-6  # cfs·h beyond a pond limit before the real-time step deviates
 CHECK_TOL = 1e-3  # cfs or cfs·h by which a realized schedule may miss a hard rule (solver precision)
-# The columns that identify a case in a results table.
-SETTINGS = ["plant", "start", "end", "forecast", "window_days", "releases", "mu_scale", "storage_scale", "lead_h",
-            "settlement"]
 SETTLEMENTS = ("two-settlement", "day-ahead")
 
 
@@ -128,11 +125,13 @@ def two_settlement_revenue(plant, lmp_da, lmp_rt, q_plan, q):
     return lmp_da * eta * q_plan + lmp_rt * eta * (q - q_plan)
 
 
-def run_rolling(plant, inputs, start, end, forecast, window_days, releases, mu_scale, lead_h, settlement, solver="highs"):
+def run_rolling(plant, inputs, start, end, forecast, window_days, forecast_days, known_days, releases, mu_scale, lead_h,
+                settlement, solver="highs"):
     """Simulate daily rolling operation from `start` to `end` (inclusive days).
 
-    inputs are those of inputs_for_run, for the longest window and lead run on them. mu_scale
-    multiplies μ in the solves only. Each day's schedule is fixed lead_h hours before the day starts,
+    inputs are those of inputs_for_run, for the longest window and lead run on them. A forecast
+    component is planned on its seasonal mean after the window's first forecast_days days, a
+    known one after its first known_days. mu_scale multiplies μ in the solves only. Each day's schedule is fixed lead_h hours before the day starts,
     on the forecast made then, and its plan starts from the pond level projected then (the first
     day starts from the run's given level). settlement is one of SETTLEMENTS; two-settlement
     needs real-time prices for every simulated day.
@@ -146,6 +145,7 @@ def run_rolling(plant, inputs, start, end, forecast, window_days, releases, mu_s
     p = plant["model"]
     H = 24 * window_days
     release_all = release_schedule(plant, inputs.index) if releases else pd.Series(0.0, index=inputs.index)
+    seasonal = seasonal_inflow(plant, inputs.index) if min(forecast_days, known_days) < window_days else None
     v0, prev_q = p["v_start"], None
     today = slice(0, COMMIT_H)
     day_before = None
@@ -158,7 +158,8 @@ def run_rolling(plant, inputs, start, end, forecast, window_days, releases, mu_s
             raise ValueError(f"incomplete data for the window starting {t0.date()}")
         if settlement == "two-settlement" and window["lmp_rt"].iloc[today].isna().any():
             raise ValueError(f"no real-time prices to settle {t0.date()}")
-        fc_from_fixing = inflow_forecast(plant, inputs, t0 - pd.Timedelta(hours=lead_h), lead_h + H, forecast)
+        fc_from_fixing = inflow_forecast(plant, inputs, t0 - pd.Timedelta(hours=lead_h), lead_h + H, forecast,
+                                         lead_h + 24 * forecast_days, lead_h + 24 * known_days, seasonal)
         inflow_fc = fc_from_fixing[lead_h:]
         release_flow = release_all.loc[window.index].to_numpy()
         mu = mu_scale * water_value(plant, inputs, t0)
@@ -221,74 +222,3 @@ def assert_hard_rules(plant, hourly):
     for rule, amount in broken_by.items():
         if amount.max() > CHECK_TOL:
             raise RuntimeError(f"{rule} by {amount.max():.4g} (cfs or cfs·h) at {amount.idxmax()}")
-
-
-def run_case(plant, inputs, start, end, forecast, window_days, releases, mu_scale, lead_h, settlement):
-    """Simulate one case from `start` to `end` (inclusive days) and summarize it.
-
-    Outputs: (row, hourly). row holds the case's SETTINGS, its period totals and its solve statistics.
-    """
-    t_start = time.time()
-    hourly, log = run_rolling(plant, inputs, start, end, forecast, window_days, releases, mu_scale, lead_h, settlement)
-    row = {
-        "plant": plant["name"],
-        "start": str(pd.Timestamp(start).date()),
-        "end": str(pd.Timestamp(end).date()),
-        "forecast": forecast,
-        "window_days": window_days,
-        "releases": releases,
-        "mu_scale": mu_scale,
-        "storage_scale": plant["model"]["storage_scale"],
-        "lead_h": lead_h,
-        "settlement": settlement,
-        **period_metrics(plant, inputs, hourly),
-        "ramp_waived_days": int(log["ramp_waived"].sum()),
-        "solves": len(log),
-        "solve_ms": 1000 * log["solve_time"].mean(),
-        "wall_s": time.time() - t_start,
-    }
-    return row, hourly
-
-
-def loss_vs_perfect(table):
-    """Add loss_usd and loss_pct: storage-adjusted revenue below the perfect-foresight case that
-    shares every other setting (NaN where there is none)."""
-    others = [c for c in SETTINGS if c != "forecast"]
-    perfect = table.loc[table["forecast"] == "perfect", [*others, "adj_revenue"]]
-    out = table.merge(perfect.rename(columns={"adj_revenue": "perfect"}), on=others, how="left")
-    out["loss_usd"] = out["perfect"] - out["adj_revenue"]
-    out["loss_pct"] = 100 * out["loss_usd"] / out["perfect"]
-    return out.drop(columns="perfect")
-
-
-def end_water_value(plant, inputs, hourly):
-    """μ ($/cfs·h) for valuing the water a simulated period leaves behind: the water value just
-    after its last hour, i.e. from the year of prices up to the end of the period."""
-    return water_value(plant, inputs, hourly.index[-1] + pd.Timedelta(hours=1))
-
-
-def period_metrics(plant, inputs, hourly, v_before=None):
-    """Totals for a simulated period, with revenue adjusted for the change in stored water.
-
-    adj_revenue = revenue + μ × (end storage − start storage), so cases that end with more or
-    less water are compared fairly. v_before is the storage just before the period (cfs·h); the
-    default is a run's starting storage.
-    """
-    v_before = plant["model"]["v_start"] if v_before is None else v_before
-    storage_value = end_water_value(plant, inputs, hourly) * (hourly["v"].iloc[-1] - v_before)
-    return {
-        "revenue": hourly["revenue"].sum(),
-        "storage_change_value": storage_value,
-        "adj_revenue": hourly["revenue"].sum() + storage_value,
-        "spill_af": hourly["s"].sum() / CFS_H_PER_AF,
-        "forced_h": int(hourly["forced"].sum()),
-        "release_short_h": int((hourly["release_short"] > 1).sum()),
-    }
-
-
-def daily_adjusted_revenue(plant, inputs, hourly, v_before=None):
-    """adj_revenue by day: each day's revenue plus μ × its change in stored water, with the same μ
-    and v_before as period_metrics, so the days sum to the period's adj_revenue."""
-    v_end = hourly["v"].resample("D").last()
-    v_begin = v_end.shift(1, fill_value=plant["model"]["v_start"] if v_before is None else v_before)
-    return hourly["revenue"].resample("D").sum() + end_water_value(plant, inputs, hourly) * (v_end - v_begin)

@@ -42,7 +42,7 @@ python -m scripts.check_model                       # hand-solved model sense ch
 
 # storm week: three forecasts, with and without the recreational release; then its figure
 python -m scripts.run config/wilder.yaml --start 2025-10-30 --end 2025-11-05 \
-    --forecast perfect persistence nwm --releases on off
+    --forecast perfect persistence nwm --releases on off --hourly
 python -m scripts.figures config/wilder.yaml hourly
 
 # base case: water years 2019-2026 in one run, perfect foresight vs persistence; then the loss
@@ -62,14 +62,29 @@ python -m scripts.run config/wilder.yaml --settlement two-settlement day-ahead -
 # beside the same run with schedules fixed at midnight
 python -m scripts.run config/wilder.yaml --lead-h 14 0 --name lead
 
-# sweeps: any list-valued flag is crossed with the others
-python -m scripts.run config/wilder.yaml --start 2025-10-30 --end 2025-11-05 --releases on \
-    --storage-scale 0.25 0.5 1 2 4 8
+# pond size: the plant's own pond, then ponds from none (run-of-river) to 20 days of mean
+# inflow added to the same run; then the loss against pond size, with its table by water year,
+# kind of day and season
+python -m scripts.run config/wilder.yaml --name storage
+python -m scripts.run config/wilder.yaml --name storage \
+    --storage-days 0 0.1 0.25 0.5 1 1.5 2 3 4 5 7 10 15 20
+python -m scripts.figures config/wilder.yaml sweep --name storage
+
+# the same sweep planned 30 days ahead: the forecasts cover the first 7 days of each window and
+# every case plans the rest on the seasonal mean inflow, so a large pond is not run on a
+# one-week view
+python -m scripts.run config/wilder.yaml --name storage_tail --window-days 30
+python -m scripts.run config/wilder.yaml --name storage_tail --window-days 30 \
+    --storage-days 0 0.01 0.02 0.05 0.1 0.25 0.5 1 1.5 2 3 3.5 4 5 6 7 8 10 12 15 20 30 50 100
+python -m scripts.figures config/wilder.yaml sweep --name storage_tail
 ```
 
-Each run prints its table and writes `results/<name>.csv` (one row per case) and
-`results/<name>_hourly.csv`. Without `--name` the name is `scratch`, which the next run
-replaces. `python -m scripts.run -h` lists the flags.
+Any list-valued flag is crossed with the others. Each run prints its table and writes
+`results/<name>.csv` (one row per case) and `results/<name>_daily.csv`; `--hourly` adds
+`results/<name>_hourly.csv`. Running a name again adds the cases it does not hold yet and keeps
+the rest; `--overwrite` starts it afresh. Without `--name` the name is `scratch`, which the next
+run replaces. Cases run side by side, one per processor core. `python -m scripts.run -h` lists
+the flags.
 
 ## Layout
 
@@ -83,6 +98,7 @@ hydro/                library code
   forecasts.py        perfect, persistence and NWM inflow forecasts
   model.py            one planning window LP
   simulate.py         rolling-horizon operation and real-time step
+  results.py          a run's tables of cases and days, and the scoring that compares cases
 scripts/              run.py (simulate cases), figures.py, and the two checks; logic lives in hydro/
 data/raw/             downloaded data
 results/              tables and figures, named after the run they come from

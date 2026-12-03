@@ -1,23 +1,30 @@
 """Simulate one plant over one period, for every combination of the list-valued flags. A flag left
 out takes its base-case value from hydro/settings.py.
 
-Each run writes results/<name>.csv (one row per case) and results/<name>_hourly.csv. The default
-name is scratch, so an unnamed run replaces the one before it.
+A run is results/<name>.csv (one row per case) and results/<name>_daily.csv (one row per case and
+day); --hourly adds results/<name>_hourly.csv. Running a name again adds the cases it does not
+hold and leaves the others as they are; --overwrite starts it afresh. The default name is scratch,
+which every run replaces.
 """
 
 import argparse
 import itertools
+import os
+import traceback
+from concurrent.futures import ProcessPoolExecutor, as_completed
 
 import pandas as pd
 
 from hydro.forecasts import FORECASTS
+from hydro.inputs import mean_inflow
 from hydro.plant import load_plant
+from hydro.results import SETTINGS, add_rows, case_settings, loss_vs_perfect, read_cases, run_case
 from hydro.settings import BASE, RESULTS
-from hydro.simulate import SETTINGS, SETTLEMENTS, inputs_for_run, loss_vs_perfect, run_case
+from hydro.simulate import SETTLEMENTS, inputs_for_run
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("config")
     ap.add_argument("--start", default=BASE["start"], help="first simulated day")
     ap.add_argument("--end", default=BASE["end"], help="last simulated day")
@@ -25,35 +32,76 @@ def main():
     ap.add_argument("--releases", nargs="+", default=[BASE["releases"]], choices=["on", "off"],
                     help="recreational releases on the plant's calendar")
     ap.add_argument("--window-days", nargs="+", type=int, default=[BASE["window_days"]])
+    ap.add_argument("--forecast-days", nargs="+", type=int, default=[BASE["forecast_days"]],
+                    help="days of each window the forecast covers; a longer window sees the seasonal mean inflow after them")
+    ap.add_argument("--known-days", nargs="+", type=int, default=[BASE["known_days"]],
+                    help="days of each window over which upstream releases are known; their seasonal mean after them")
     ap.add_argument("--mu-scale", nargs="+", type=float, default=[BASE["mu_scale"]])
-    ap.add_argument("--storage-scale", nargs="+", type=float, default=[BASE["storage_scale"]])
+    ap.add_argument("--storage-days", nargs="+", type=float, default=[BASE["storage_days"]],
+                    help="pond volume in days of mean inflow (0 is run-of-river); the plant's own if left out")
     ap.add_argument("--lead-h", nargs="+", type=int, default=[BASE["lead_h"]],
                     help="hours before a day starts that its schedule is fixed")
     ap.add_argument("--settlement", nargs="+", default=[BASE["settlement"]], choices=SETTLEMENTS,
                     help="how revenue is settled; day-ahead needs no real-time prices")
     ap.add_argument("--name", default="scratch", help="results file name; give one to keep a run")
+    ap.add_argument("--overwrite", action="store_true", help="discard the cases the named run already holds")
+    ap.add_argument("--hourly", action="store_true", help="also write every hour of every case")
+    ap.add_argument("--workers", type=int, default=max(1, os.cpu_count() - 1), help="cases simulated at once")
     args = ap.parse_args()
 
-    inputs = inputs_for_run(load_plant(args.config), args.start, args.end, max(args.window_days), max(args.lead_h))
-    rows, hourly = [], {}
-    for storage_scale in args.storage_scale:
-        plant = load_plant(args.config, storage_scale)
-        for settlement, lead_h, releases, window_days, mu_scale, forecast in itertools.product(
-                args.settlement, args.lead_h, args.releases, args.window_days, args.mu_scale, args.forecast):
-            row, hourly[len(rows)] = run_case(plant, inputs, args.start, args.end, forecast, window_days,
-                                              releases == "on", mu_scale, lead_h, settlement)
-            rows.append(row)
-            print(f"\tcase {len(rows) - 1} done in {row['wall_s']:.0f} s", flush=True)
+    paths = {table: RESULTS / f"{args.name}{suffix}.csv" for table, suffix in [("cases", ""), ("daily", "_daily"), ("hourly", "_hourly")]}
+    if args.overwrite or args.name == "scratch":
+        for path in paths.values():
+            path.unlink(missing_ok=True)
+    table = read_cases(paths["cases"]) if paths["cases"].exists() else pd.DataFrame(columns=SETTINGS)
+    if not set(SETTINGS) <= set(table.columns):
+        raise SystemExit(f"{paths['cases']} does not identify its cases by {SETTINGS}; --overwrite replaces it")
+    if args.hourly and len(table) and not paths["hourly"].exists():
+        raise SystemExit(f"the cases in {paths['cases']} were written without their hours; --overwrite replaces them")
+    held = set(table[SETTINGS].itertuples(index=False, name=None))
 
-    table = loss_vs_perfect(pd.DataFrame(rows))
-    table.index.name = "case"
+    inflow_cfs = mean_inflow(load_plant(args.config))
+    new = []
+    for storage_days in args.storage_days:
+        plant = load_plant(args.config, storage_days, inflow_cfs)
+        for settlement, lead_h, releases, window_days, forecast_days, known_days, mu_scale, forecast in itertools.product(
+                args.settlement, args.lead_h, args.releases, args.window_days, args.forecast_days, args.known_days,
+                args.mu_scale, args.forecast):
+            case = case_settings(plant, args.start, args.end, forecast, window_days, forecast_days, known_days,
+                                 releases == "on", mu_scale, lead_h, settlement)
+            if tuple(case.values()) not in held:
+                new.append((plant, case))
+    print(f"\t{len(new)} cases to simulate, {len(held)} already in {paths['cases'].name}", flush=True)
+
     RESULTS.mkdir(exist_ok=True)
-    table.to_csv(RESULTS / f"{args.name}.csv")
-    pd.concat(hourly, names=["case"]).to_csv(RESULTS / f"{args.name}_hourly.csv")
+    failed = []
+    if new:
+        inputs = inputs_for_run(load_plant(args.config), args.start, args.end, max(args.window_days), max(args.lead_h))
+        first = int(table.index.max()) + 1 if len(table) else 0
+        with ProcessPoolExecutor(max_workers=min(args.workers, len(new))) as pool:
+            numbers = {pool.submit(run_case, plant, inputs, case): first + i for i, (plant, case) in enumerate(new)}
+            for done in as_completed(numbers):
+                number = numbers[done]
+                if done.exception():  # the cases that finish after it are still written
+                    failed.append(number)
+                    print(f"\tcase {number} failed: {new[number - first][1]}", flush=True)
+                    traceback.print_exception(done.exception())
+                    continue
+                row, daily, hourly = done.result()
+                add_rows(paths["daily"], number, daily)
+                if args.hourly:
+                    add_rows(paths["hourly"], number, hourly)
+                added = pd.DataFrame([row], index=[number])
+                table = loss_vs_perfect(pd.concat([table, added]) if len(table) else added).sort_index()
+                table.index.name = "case"
+                table.to_csv(paths["cases"])
+                print(f"\tcase {number} done in {row['wall_s']:.0f} s", flush=True)
 
     constant = [c for c in SETTINGS if table[c].nunique() == 1]
     print("\n\t" + ", ".join(f"{c}={table[c].iloc[0]}" for c in constant))
     print(table.drop(columns=constant).to_string(float_format=lambda x: f"{x:,.2f}"))
+    if failed:
+        raise SystemExit(f"{len(failed)} of {len(new)} cases failed and are not in {paths['cases'].name}")
 
 
 if __name__ == "__main__":

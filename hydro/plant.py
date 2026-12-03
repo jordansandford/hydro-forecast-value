@@ -14,20 +14,26 @@ from hydro.settings import POND_START
 CFS_H_PER_AF = 43560 / 3600  # 1 acre-foot = 43,560 ft³; 1 cfs·h = 3,600 ft³
 
 
-def load_plant(path, storage_scale=1.0):
+def load_plant(path, storage_days=None, mean_inflow_cfs=None):
     """Read a plant YAML file and add a "model" section in model units.
 
-    storage_scale multiplies the pond volume per foot (same elevation band).
+    A day of storage is 24 hours of mean_inflow_cfs. storage_days resizes the pond to that many
+    days between the same elevations; None keeps the plant's own volume, measured in days when
+    mean_inflow_cfs is given.
     """
     with open(path) as f:
         plant = yaml.safe_load(f)
 
     lo_ft, hi_ft = plant["reservoir"]["band_ft"]
-    cfs_h_per_ft = plant["reservoir"]["storage_af_per_ft"] * storage_scale * CFS_H_PER_AF
+    cfs_h_per_ft = plant["reservoir"]["storage_af_per_ft"] * CFS_H_PER_AF
+    if storage_days is not None:
+        cfs_h_per_ft = storage_days * 24 * mean_inflow_cfs / (hi_ft - lo_ft)
     v_max = (hi_ft - lo_ft) * cfs_h_per_ft
+    if storage_days is None and mean_inflow_cfs is not None:
+        storage_days = v_max / (24 * mean_inflow_cfs)
 
     plant["model"] = {
-        "storage_scale": storage_scale,
+        "storage_days": storage_days,
         "cfs_h_per_ft": cfs_h_per_ft,
         "v_min": 0.0,
         "v_max": v_max,

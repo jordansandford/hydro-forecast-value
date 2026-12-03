@@ -20,7 +20,7 @@ from hydro.inputs import mean_inflow
 from hydro.plant import load_plant
 from hydro.results import SETTINGS, add_rows, case_settings, loss_vs_perfect, read_cases, run_case
 from hydro.settings import BASE, RESULTS
-from hydro.simulate import SETTLEMENTS, inputs_for_run
+from hydro.simulate import SETTLEMENTS, WHOLE_PERIOD, inputs_for_run
 
 
 def main():
@@ -28,7 +28,8 @@ def main():
     ap.add_argument("config")
     ap.add_argument("--start", default=BASE["start"], help="first simulated day")
     ap.add_argument("--end", default=BASE["end"], help="last simulated day")
-    ap.add_argument("--forecast", nargs="+", default=BASE["forecast"], choices=FORECASTS)
+    ap.add_argument("--forecast", nargs="+", default=BASE["forecast"], choices=[*FORECASTS, WHOLE_PERIOD],
+                    help=f"{WHOLE_PERIOD} is one LP over the whole period, the bound a rolling plan is measured against")
     ap.add_argument("--releases", nargs="+", default=[BASE["releases"]], choices=["on", "off"],
                     help="recreational releases on the plant's calendar")
     ap.add_argument("--window-days", nargs="+", type=int, default=[BASE["window_days"]])

@@ -25,7 +25,7 @@ from hydro.inputs import forecast_columns, mean_inflow, storm_days, water_year
 from hydro.plant import load_plant
 from hydro.results import SETTINGS, daily_adjusted_revenue, loss_by_day, read_cases, segment_losses
 from hydro.settings import RESULTS
-from hydro.simulate import inputs_for_run
+from hydro.simulate import WHOLE_PERIOD, inputs_for_run
 
 BLUE, ORANGE, AQUA = "#2a78d6", "#eb6834", "#1baf7a"
 DARK, GRID, SHADE = "#52514e", "#8a8984", "#e6e5e1"
@@ -62,7 +62,7 @@ def main():
         draw(cases, plants, inputs, rows, path, own["model"]["storage_days"])
     else:
         others = [c for c in SETTINGS if c != "forecast"]
-        shown = cases.index[(cases[others] == cases[others].iloc[0]).all(axis=1)]
+        shown = cases.index[(cases[others] == cases[others].iloc[0]).all(axis=1) & (cases["forecast"] != WHOLE_PERIOD)]
         runs = {cases.at[case, "forecast"]: rows.loc[case] for case in shown}
         if "perfect" not in runs:
             raise SystemExit("the run has no perfect-foresight case to compare against")

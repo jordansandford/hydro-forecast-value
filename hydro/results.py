@@ -11,7 +11,7 @@ import pandas as pd
 
 from hydro.inputs import day_kinds, forecast_columns, water_year
 from hydro.plant import CFS_H_PER_AF
-from hydro.simulate import run_rolling, water_value
+from hydro.simulate import WHOLE_PERIOD, run_rolling, run_whole_period, water_value
 
 # The columns that identify a case in a results table.
 SETTINGS = ["plant", "start", "end", "forecast", "window_days", "forecast_days", "known_days", "price_days",
@@ -50,16 +50,21 @@ def case_settings(plant, start, end, forecast, window_days, forecast_days, known
 
 def run_case(plant, inputs, case):
     """Simulate one case, given by its case_settings on the plant they were made for, and summarize it.
+    A WHOLE_PERIOD case is one LP over the period; its other settings only name the rolling cases
+    it stands beside.
 
     Outputs: (row, daily, hourly). row holds the case's settings, its period totals and its solve
              statistics; daily is the hourly table's daily_totals.
     """
     t_start = time.time()
-    hourly, log = run_rolling(plant, inputs, case["start"], case["end"], case["forecast"], case["window_days"],
-                              case["forecast_days"], case["known_days"], case["price_days"],
-                              case["forecast_components"].split("+"), case["releases"], case["mu_scale"], case["lead_h"],
-                              case["settlement"])
-    daily = daily_totals(hourly)
+    if case["forecast"] == WHOLE_PERIOD:
+        hourly, log = run_whole_period(plant, inputs, case["start"], case["end"], case["releases"])
+    else:
+        hourly, log = run_rolling(plant, inputs, case["start"], case["end"], case["forecast"], case["window_days"],
+                                  case["forecast_days"], case["known_days"], case["price_days"],
+                                  case["forecast_components"].split("+"), case["releases"], case["mu_scale"],
+                                  case["lead_h"], case["settlement"])
+    daily = daily_totals(hourly, log)
     row = {
         **case,
         **period_metrics(plant, inputs, daily),
@@ -78,7 +83,8 @@ def read_cases(path):
 
 def loss_vs_perfect(table):
     """Add loss_usd and loss_pct: storage-adjusted revenue below the perfect-foresight case that
-    shares every other setting (NaN where there is none)."""
+    shares every other setting (NaN where there is none). A WHOLE_PERIOD case's is negative: what
+    rolling perfect foresight falls short of it."""
     others = [c for c in SETTINGS if c != "forecast"]
     perfect = table[table["forecast"] == "perfect"].set_index(others)["adj_revenue"]
     out = table.drop(columns=["loss_usd", "loss_pct"], errors="ignore")
@@ -88,12 +94,14 @@ def loss_vs_perfect(table):
     return out
 
 
-def daily_totals(hourly):
+def daily_totals(hourly, log):
     """One row per simulated day, enough to score a case and to split its result by day.
 
     revenue ($); q, s and off_plan, the turbine flow, the spill and the turbine flow away from the
     schedule in either direction (cfs·h); v, the storage at the end of the day (cfs·h); forced_h
-    and release_short_h (hours).
+    and release_short_h (hours). Of the plan solved for the day, from the run's log: mu ($/cfs·h),
+    plan_obj, its objective, and plan_end_value, the part of it that is water left at the end of
+    the window ($).
     """
     by_day = hourly.resample("D")
     daily = pd.DataFrame({
@@ -105,26 +113,38 @@ def daily_totals(hourly):
         "forced_h": by_day["forced"].sum(),
         "release_short_h": (hourly["release_short"] > 1).resample("D").sum(),
     })
+    plans = log.set_index(pd.DatetimeIndex(log["day"]))
+    daily["mu"], daily["plan_obj"], daily["plan_end_value"] = plans["mu"], plans["obj"], plans["mu"] * plans["v_end_plan"]
     daily.index.name = "day"
     return daily
 
 
-def end_water_value(plant, inputs, daily):
-    """μ ($/cfs·h) for valuing the water a simulated period leaves behind: the water value just
-    after its last day, i.e. from the year of prices up to the end of the period."""
-    return water_value(plant, inputs, daily.index[-1] + pd.Timedelta(days=1))
+def stored_water_value(plant, inputs, daily):
+    """Value ($) of each day's change in stored water, for splitting a result by day. Each water
+    year's days are valued at the μ just after its last simulated day, close to what its water
+    sold for: one μ for a whole run would move a loss between days in years priced far from it."""
+    years = pd.Series(water_year(daily.index), index=daily.index)
+    mu = years.map({year: water_value(plant, inputs, days[-1] + pd.Timedelta(days=1))
+                    for year, days in years.groupby(years).groups.items()})
+    v_begin = daily["v"].shift(1, fill_value=plant["model"]["v_start"])
+    return mu * (daily["v"] - v_begin)
 
 
-def period_metrics(plant, inputs, daily, v_before=None):
-    """Totals for a simulated period, from its daily_totals, with revenue adjusted for the change
-    in stored water.
+def daily_adjusted_revenue(plant, inputs, daily):
+    """Revenue by day plus the value of the day's change in stored water. The days sum to within
+    about 1% of period_metrics' adj_revenue, which values only the water left at the very end."""
+    return daily["revenue"] + stored_water_value(plant, inputs, daily)
 
-    adj_revenue = revenue + μ × (end storage − start storage), so cases that end with more or
-    less water are compared fairly. v_before is the storage just before the period (cfs·h); the
-    default is a run's starting storage.
+
+def period_metrics(plant, inputs, daily):
+    """Totals for a simulated period, from its daily_totals.
+
+    adj_revenue = revenue + μ × (end storage − start storage), with μ from the year of prices up to
+    the period's end, so cases that end with more or less water are compared fairly.
+    plan_end_value_pct is the water left at the end of the plans as a share of their objectives.
     """
-    v_before = plant["model"]["v_start"] if v_before is None else v_before
-    storage_value = end_water_value(plant, inputs, daily) * (daily["v"].iloc[-1] - v_before)
+    mu_end = water_value(plant, inputs, daily.index[-1] + pd.Timedelta(days=1))
+    storage_value = mu_end * (daily["v"].iloc[-1] - plant["model"]["v_start"])
     return {
         "revenue": daily["revenue"].sum(),
         "storage_change_value": storage_value,
@@ -132,14 +152,8 @@ def period_metrics(plant, inputs, daily, v_before=None):
         "spill_af": daily["s"].sum() / CFS_H_PER_AF,
         "forced_h": int(daily["forced_h"].sum()),
         "release_short_h": int(daily["release_short_h"].sum()),
+        "plan_end_value_pct": 100 * daily["plan_end_value"].sum() / daily["plan_obj"].sum(),
     }
-
-
-def daily_adjusted_revenue(plant, inputs, daily, v_before=None):
-    """adj_revenue by day: each day's revenue plus μ × its change in stored water, with the same μ
-    and v_before as period_metrics, so the days sum to the period's adj_revenue."""
-    v_begin = daily["v"].shift(1, fill_value=plant["model"]["v_start"] if v_before is None else v_before)
-    return daily["revenue"] + end_water_value(plant, inputs, daily) * (daily["v"] - v_begin)
 
 
 def add_rows(path, case, rows):
@@ -150,19 +164,9 @@ def add_rows(path, case, rows):
 def loss_by_day(plant, inputs, perfect, other):
     """Perfect foresight beside another case, by day, from their daily tables: perfect_usd, the
     storage-adjusted revenue under perfect foresight; loss_usd, the other case's shortfall from
-    it; extra_spill_af; and the other case's forced_h.
-
-    Each water year is scored alone: its change in stored water is valued at its own end-of-year μ,
-    as a run of that year would be.
-    """
-    years = []
-    for days in perfect.groupby(water_year(perfect.index)).groups.values():
-        adjusted = []
-        for daily in (perfect, other):
-            v_before = daily["v"].shift(1, fill_value=plant["model"]["v_start"]).loc[days[0]]
-            adjusted.append(daily_adjusted_revenue(plant, inputs, daily.loc[days], v_before))
-        years.append(pd.DataFrame({"perfect_usd": adjusted[0], "loss_usd": adjusted[0] - adjusted[1]}))
-    by_day = pd.concat(years)
+    it; extra_spill_af; and the other case's forced_h."""
+    perfect_usd = daily_adjusted_revenue(plant, inputs, perfect)
+    by_day = pd.DataFrame({"perfect_usd": perfect_usd, "loss_usd": perfect_usd - daily_adjusted_revenue(plant, inputs, other)})
     by_day["extra_spill_af"] = (other["s"] - perfect["s"]) / CFS_H_PER_AF
     by_day["forced_h"] = other["forced_h"]
     return by_day
@@ -178,7 +182,7 @@ def segment_losses(cases, plants, inputs, daily):
     perfect = {tuple(row): case for case, row in cases.loc[cases["forecast"] == "perfect", others].iterrows()}
     kinds = day_kinds(plants[cases.index[0]], inputs)  # pond size does not enter
     rows = []
-    for case, settings in cases[cases["forecast"] != "perfect"].iterrows():
+    for case, settings in cases[~cases["forecast"].isin(["perfect", WHOLE_PERIOD])].iterrows():
         if tuple(settings[others]) not in perfect:
             continue
         by_day = loss_by_day(plants[case], inputs, daily.loc[perfect[tuple(settings[others])]], daily.loc[case])

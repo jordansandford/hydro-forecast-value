@@ -30,6 +30,7 @@ from hydro.settings import COMMIT_H, MU_LOOKBACK_DAYS, PERSISTENCE_H
 TOL = 1e-6  # cfs·h beyond a pond limit before the real-time step deviates
 CHECK_TOL = 1e-3  # cfs or cfs·h by which a realized schedule may miss a hard rule (solver precision)
 SETTLEMENTS = ("two-settlement", "day-ahead")
+WHOLE_PERIOD = "whole-period"  # in place of a forecast: one LP over the whole period, the bound on any plan
 
 
 def inputs_for_run(plant, start, end, window_days, lead_h):
@@ -203,8 +204,8 @@ def run_rolling(plant, inputs, start, end, forecast, window_days, forecast_days,
             "q": realized["q"], "s": realized["s"], "v": realized["v"],
             "forced": realized["forced"], "release_short": realized["release_short"],
         }, index=window.index[today]))
-        log.append({"day": t0.date(), "mu": mu, "obj": plan["obj"], "v0": v0, "v0_plan": v0_plan, "ramp_waived": waived,
-                    "solve_time": plan["solve_time"]})
+        log.append({"day": t0.date(), "mu": mu, "obj": plan["obj"], "v_end_plan": plan["v"][-1], "v0": v0, "v0_plan": v0_plan,
+                    "ramp_waived": waived, "solve_time": plan["solve_time"]})
 
         day_before = {"v0": v0, "v": realized["v"], "q_plan": plan["q"][today], "s_plan": plan["s"][today],
                       "release_flow": release_flow[today]}
@@ -219,6 +220,38 @@ def run_rolling(plant, inputs, start, end, forecast, window_days, forecast_days,
         out["revenue"] = out["lmp_da"] * p["eta"] * out["q"]
     assert_hard_rules(plant, out)
     return out, pd.DataFrame(log)
+
+
+def run_whole_period(plant, inputs, start, end, releases, solver="highs"):
+    """One LP over all of `start` to `end` (inclusive days) on actual inflow and prices, with the
+    water left at the end valued as a period is scored: the most any plan can earn, which rolling
+    perfect foresight is measured against. The plan is played like any committed day.
+
+    Outputs: as run_rolling, with the one solve in the log
+    """
+    p = plant["model"]
+    t0 = pd.Timestamp(start).normalize()
+    window = inputs.loc[t0: pd.Timestamp(end).normalize() + pd.Timedelta(hours=23)]
+    if window[["lmp_da", "inflow"]].isna().any().any():
+        raise ValueError(f"incomplete data between {start} and {end}")
+    release_flow = (release_schedule(plant, window.index) if releases else pd.Series(0.0, index=window.index)).to_numpy()
+    inflow = window["inflow"].to_numpy()
+    mu = water_value(plant, inputs, window.index[-1] + pd.Timedelta(hours=1))
+    plan = solve_window(plant, window["lmp_da"], inflow, p["v_start"], mu, release_flow, None, solver)
+    realized = realize_day(plant, plan["q"], plan["s"], inflow, p["v_start"], release_flow)
+    out = pd.DataFrame({
+        "lmp_da": window["lmp_da"], "lmp_rt": window["lmp_rt"], "inflow": inflow, "inflow_fc": inflow,
+        "release_flow": release_flow, "q_plan": plan["q"], "s_plan": plan["s"],
+        "q": realized["q"], "s": realized["s"], "v": realized["v"],
+        "forced": realized["forced"], "release_short": realized["release_short"],
+    }, index=window.index)
+    out.index.name = "t"
+    out["elev_ft"] = plant["reservoir"]["band_ft"][0] + out["v"] / p["cfs_h_per_ft"]
+    out["revenue"] = out["lmp_da"] * p["eta"] * out["q"]
+    assert_hard_rules(plant, out)
+    log = pd.DataFrame([{"day": t0.date(), "mu": mu, "obj": plan["obj"], "v_end_plan": plan["v"][-1], "v0": p["v_start"],
+                         "v0_plan": p["v_start"], "ramp_waived": False, "solve_time": plan["solve_time"]}])
+    return out, log
 
 
 def assert_hard_rules(plant, hourly):

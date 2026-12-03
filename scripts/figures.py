@@ -9,7 +9,6 @@
     sweep     loss against pond size: over all days, for each period, and the all-days loss
               stacked by period; with the segments table it is drawn from
     tornado   loss for each case of the run that changes its first case, one row per setting changed
-    tornado_by_period  the same rows with the loss split into storm windows by season and other days
 
 hourly, daily and years use only the cases that share the first case's settings (other than the
 forecast).
@@ -63,7 +62,7 @@ def main():
     inputs = inputs_for_run(own, cases["start"].min(), cases["end"].max(), cases["window_days"].max(), cases["lead_h"].max())
     path = RESULTS / f"{name}_{args.figure}{ending}"
 
-    if args.figure in ("segments", "tornado_by_period"):
+    if args.figure == "segments":
         draw(cases, plants, inputs, rows, path)
     elif args.figure == "tornado":
         draw([read_cases(RESULTS / f"{n}.csv") for n in args.name], inputs, path)
@@ -275,11 +274,11 @@ def tornado_cases(cases, inputs):
     return shown.index[0], pd.DataFrame(bars).set_index("case"), {c: f"{ROWS[c][0]} ({reads(c, base[c])})" for c in ROWS}
 
 
-def draw_tornado(ax, loss, base, bars, order, name_unchanged=True):
+def draw_tornado(ax, loss, base, bars, order):
     """One tornado on ax: for each row of `order`, bottom to top, a bar from the base's loss to
     the lowest and the highest loss among the row's cases, each end labelled with its case. Cases
-    that leave the loss where it was are named beside the base line, in ascending order, or go
-    unnamed; a tick marks any other case in between."""
+    that leave the loss where it was are named beside the base line, in ascending order; a tick
+    marks any other case in between."""
     for y, setting in enumerate(order):
         row = bars[bars["row"] == setting]
         if row.empty:
@@ -293,7 +292,7 @@ def draw_tornado(ax, loss, base, bars, order, name_unchanged=True):
         between = [case for case in row.index if case not in named.values()]
         unchanged = [case for case in between if abs(values[case] - loss[base]) < TORNADO_SAME]
         free = [side for side in ("right", "left") if side not in text]
-        if name_unchanged and unchanged and free:
+        if unchanged and free:
             text[free[0]] = ", ".join(row.at[case, "label"] for case in unchanged)
             between = [case for case in between if case not in unchanged]
         for case in between:
@@ -332,35 +331,9 @@ def plot_tornado(runs, inputs, path):
         plt.close(fig)
 
 
-def plot_tornado_by_period(cases, plants, inputs, daily, path):
-    """The tornado's rows, in its order, with the loss split by period: each panel is the part of
-    the loss that falls in one period, as a share of all perfect-foresight revenue, so the panels
-    add up to the tornado and share its scale."""
-    base, bars, titles = tornado_cases(cases, inputs)
-    order = [c for c in reversed(ROWS) if (bars["row"] == c).any()]
-    table = segment_losses(cases.loc[[base, *bars.index, *cases.index[cases["forecast"] == "perfect"]]], plants, inputs, daily)
-    table = table[table["split"] == "period"].merge(cases.reset_index()[["case", *SETTINGS]], on=SETTINGS)
-    part = table.pivot(index="case", columns="segment", values="loss_usd")
-    part = 100 * part.div(table.groupby("case")["perfect_usd"].sum(), axis=0)
-
-    with plt.rc_context({"font.size": 8}):
-        fig, ax = plt.subplots(1, len(PERIODS), figsize=(PAGE_WIDTH[0], 0.7 + 0.36 * len(order)), sharex=True, sharey=True,
-                               layout="constrained")
-        for a, (period, (label, _)) in zip(ax, PERIODS.items()):
-            draw_tornado(a, part[period], base, bars, order, name_unchanged=False)
-            a.set_title(label.replace("Storm windows", "Storms"), loc="left", fontsize=8)
-        ax[0].set_yticks(range(len(order)), [titles[c] for c in order])
-        room = 0.3 * (part.max().max() - part.min().min())  # for the labels at the bar ends
-        ax[0].set_xlim(part.min().min() - room, part.max().max() + room)
-        fig.supxlabel("Persistence loss in the period (% of all perfect-foresight revenue)", fontsize=8)
-        fig.savefig(path, dpi=300)
-        plt.close(fig)
-
-
 FIGURES = {"hourly": (plot_hourly, "hourly", ".png"), "daily": (plot_daily, "daily", ".png"),
            "years": (table_years, "daily", ".csv"), "segments": (table_segments, "daily", ".csv"),
-           "sweep": (plot_sweep, "daily", ".png"), "tornado": (plot_tornado, "daily", ".png"),
-           "tornado_by_period": (plot_tornado_by_period, "daily", ".png")}
+           "sweep": (plot_sweep, "daily", ".png"), "tornado": (plot_tornado, "daily", ".png")}
 
 
 if __name__ == "__main__":

@@ -36,6 +36,12 @@ def main():
                     help="days of each window the forecast covers; a longer window sees the seasonal mean inflow after them")
     ap.add_argument("--known-days", nargs="+", type=int, default=[BASE["known_days"]],
                     help="days of each window over which upstream releases are known; their seasonal mean after them")
+    ap.add_argument("--price-days", nargs="+", type=int, default=[BASE["price_days"]],
+                    help="days of each window whose prices a plan sees, the past year's mean price after them; "
+                         "the whole window if left out")
+    ap.add_argument("--forecast-components", nargs="+", default=[BASE["forecast_components"]],
+                    help='inflow components a forecast must predict, joined by "+", the rest being known; '
+                         "those the plant config marks if left out")
     ap.add_argument("--mu-scale", nargs="+", type=float, default=[BASE["mu_scale"]])
     ap.add_argument("--storage-days", nargs="+", type=float, default=[BASE["storage_days"]],
                     help="pond volume in days of mean inflow (0 is run-of-river); the plant's own if left out")
@@ -64,14 +70,16 @@ def main():
     new = []
     for storage_days in args.storage_days:
         plant = load_plant(args.config, storage_days, inflow_cfs)
-        for settlement, lead_h, releases, window_days, forecast_days, known_days, mu_scale, forecast in itertools.product(
+        for (settlement, lead_h, releases, window_days, forecast_days, known_days, price_days, components, mu_scale,
+             forecast) in itertools.product(
                 args.settlement, args.lead_h, args.releases, args.window_days, args.forecast_days, args.known_days,
-                args.mu_scale, args.forecast):
+                args.price_days, args.forecast_components, args.mu_scale, args.forecast):
             case = case_settings(plant, args.start, args.end, forecast, window_days, forecast_days, known_days,
-                                 releases == "on", mu_scale, lead_h, settlement)
-            if tuple(case.values()) not in held:
+                                 price_days, components, releases == "on", mu_scale, lead_h, settlement)
+            if tuple(case.values()) not in held:  # two flag values can name one case (price days beyond the window)
+                held.add(tuple(case.values()))
                 new.append((plant, case))
-    print(f"\t{len(new)} cases to simulate, {len(held)} already in {paths['cases'].name}", flush=True)
+    print(f"\t{len(new)} cases to simulate, {len(held) - len(new)} already in {paths['cases'].name}", flush=True)
 
     RESULTS.mkdir(exist_ok=True)
     failed = []

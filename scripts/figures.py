@@ -33,7 +33,8 @@ COLORS = {"perfect": BLUE, "persistence": ORANGE, "nwm": AQUA}
 LABELS = {"perfect": "Perfect / actual", "persistence": "Persistence", "nwm": "NWM"}
 PERIODS = {"other days": ("Other days", GRID), "storms Jun-Feb": ("Storm windows, June–February", "#a8421a"),
            "storms Mar-May": ("Storm windows, March–May", BLUE)}
-VARIANTS = {"known_days": "dam releases known {} days", "lead_h": "schedules fixed {} h ahead"}
+VARIANTS = {"known_days": "dam releases known {} days", "price_days": "prices known {} days",
+            "lead_h": "schedules fixed {} h ahead"}
 PAGE_WIDTH = (6.5, 5.0)  # inches: full text width of the report; vertical space is the constraint
 
 

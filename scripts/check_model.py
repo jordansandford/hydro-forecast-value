@@ -10,7 +10,7 @@ import pandas as pd
 from hydro.forecasts import inflow_forecast
 from hydro.inputs import seasonal_mean
 from hydro.model import solve_window
-from hydro.simulate import projected_start, realize_day, two_settlement_revenue
+from hydro.simulate import planning_prices, projected_start, realize_day, two_settlement_revenue
 
 
 def tiny_plant(**overrides):
@@ -143,6 +143,20 @@ def main():
                                              {"name": "local", "lag_h": 0, "forecast": False}]}}
     results += [check("known for 2 hours, then its seasonal mean",
                       inflow_forecast(known_local, flows, hours[30], 4, "persistence", 4, 2, seasonal), [40, 41, 26.5, 26.5])]
+
+    # 14c. Only the local component named as forecast, whatever the config marks: the upstream one is
+    #      then known, its arrivals 30, 31, 32, 33, and the local one persists at 10: [40, 41, 42, 43].
+    results += [check("forecast components named",
+                      inflow_forecast(two_rivers, flows, hours[30], 4, "persistence", components=["local"]), [40, 41, 42, 43])]
+
+    # 14d. Prices known for 2 hours of 4, then the past mean of 25: [10, 20, 25, 25].
+    results += [check("prices known, then the past mean", planning_prices([10, 20, 30, 40], 2, 25), [10, 20, 25, 25])]
+
+    # 14e. A plan on those prices: 10 units of water, turbine 5, water left worth 25 (the same past
+    #      mean). Hours 1 and 2 pay less than 25, so nothing runs there; hours 3 and 4 pay exactly
+    #      25, a tie with holding, so only the objective is fixed: 10 × 25 = 250.
+    r = solve_window(tiny_plant(), planning_prices([10, 20, 30, 40], 2, 25), [0, 0, 0, 0], v0=10, mu=25)
+    results += [check("tail at the past mean q", r["q"][:2], [0, 0]), check("tail at the past mean obj", r["obj"], 250)]
 
     # 15. Seasonal mean from other water years only: a river at 10 through water year 2001 and 20 through
     #     2002. A day in 2001 sees 2002's 20, a day in 2002 sees 10, and a day in 2003 sees both: 15.

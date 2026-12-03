@@ -10,7 +10,7 @@ For Wilder: I = (Wells River − 1.3 × Passumpsic), known, + 1.3 × Passumpsic 
 import numpy as np
 import pandas as pd
 
-from hydro.settings import (MAX_GAP_H, REFERENCE_PERIOD, SEASONAL_HALF_WIDTH_DAYS, STORM_DAYS_AFTER, STORM_DAYS_BEFORE,
+from hydro.settings import (MAX_GAP_H, REFERENCE_PERIOD, SEASONAL_SMOOTHING_DAYS, STORM_DAYS_AFTER, STORM_DAYS_BEFORE,
                             STORM_RISE_QUANTILE)
 from hydro.sources import isone, usgs
 
@@ -118,9 +118,9 @@ def seasonal_inflow(plant, index):
 
 
 def seasonal_mean(daily, index):
-    """For each time of `index`, the mean of the days of `daily` within SEASONAL_HALF_WIDTH_DAYS
+    """For each time of `index`, the mean of the days of `daily` within SEASONAL_SMOOTHING_DAYS
     of the same day of the year, in every water year but the time's own."""
-    w = SEASONAL_HALF_WIDTH_DAYS
+    w = SEASONAL_SMOOTHING_DAYS
     days_of_year = range(1, 367)
 
     def around(by_day):  # sum over the days within w of each day of the year, wrapping at the year's end

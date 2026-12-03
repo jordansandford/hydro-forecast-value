@@ -30,12 +30,13 @@ FORECASTS = ("perfect", "persistence", "nwm")
 CFS_PER_CMS = 35.3147
 
 
-def inflow_forecast(plant, inputs, t0, hours, forecast, forecast_h=None, known_h=None, seasonal=None):
+def inflow_forecast(plant, inputs, t0, hours, forecast, forecast_h=None, known_h=None, seasonal=None, components=None):
     """Total inflow forecast (cfs) for the `hours` hours starting at t0, made with data through t0 − 1 h.
 
     The forecast covers the first forecast_h of those hours and the known components are known
     for the first known_h (each all of them if None). Past its hours a component is its seasonal
-    mean (`seasonal`: one column per component, for the hours of `inputs`).
+    mean (`seasonal`: one column per component, for the hours of `inputs`). `components` names
+    the ones the forecast must predict, the rest being known (those the plant config marks if None).
     """
     if forecast not in FORECASTS:
         raise ValueError(f"unknown forecast {forecast!r}; use one of {FORECASTS}")
@@ -43,7 +44,7 @@ def inflow_forecast(plant, inputs, t0, hours, forecast, forecast_h=None, known_h
     if len(window) != hours:
         raise ValueError(f"not enough data for a {hours}-h window starting {t0}")
 
-    to_forecast = forecast_columns(plant)
+    to_forecast = forecast_columns(plant) if components is None else components
     total = np.zeros(hours)
     for c in plant["inflow"]["components"]:
         name, lag_h = c["name"], c["lag_h"]

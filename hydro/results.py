@@ -9,19 +9,27 @@ import time
 import numpy as np
 import pandas as pd
 
-from hydro.inputs import day_kinds, water_year
+from hydro.inputs import day_kinds, forecast_columns, water_year
 from hydro.plant import CFS_H_PER_AF
 from hydro.simulate import run_rolling, water_value
 
 # The columns that identify a case in a results table.
-SETTINGS = ["plant", "start", "end", "forecast", "window_days", "forecast_days", "known_days", "releases", "mu_scale",
-            "storage_days", "lead_h", "settlement"]
+SETTINGS = ["plant", "start", "end", "forecast", "window_days", "forecast_days", "known_days", "price_days",
+            "forecast_components", "releases", "mu_scale", "storage_days", "lead_h", "settlement"]
 SEASONS = dict(zip([12, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], ["Dec-Feb"] * 3 + ["Mar-May"] * 3 + ["Jun-Aug"] * 3 + ["Sep-Nov"] * 3))
 
 
-def case_settings(plant, start, end, forecast, window_days, forecast_days, known_days, releases, mu_scale, lead_h,
-                  settlement):
-    """A case as the results tables identify it: one value per column of SETTINGS."""
+def case_settings(plant, start, end, forecast, window_days, forecast_days, known_days, price_days, forecast_components,
+                  releases, mu_scale, lead_h, settlement):
+    """A case as the results tables identify it: one value per column of SETTINGS.
+
+    price_days None is the whole window. forecast_components is names joined by "+", or None for
+    those the plant config marks; it is stored in the config's order.
+    """
+    names = [c["name"] for c in plant["inflow"]["components"]]
+    chosen = forecast_columns(plant) if forecast_components is None else forecast_components.split("+")
+    if set(chosen) - set(names):
+        raise ValueError(f"unknown inflow components {sorted(set(chosen) - set(names))}; the plant has {names}")
     return {
         "plant": plant["name"],
         "start": str(pd.Timestamp(start).date()),
@@ -30,6 +38,8 @@ def case_settings(plant, start, end, forecast, window_days, forecast_days, known
         "window_days": window_days,
         "forecast_days": forecast_days,
         "known_days": known_days,
+        "price_days": window_days if price_days is None else min(price_days, window_days),
+        "forecast_components": "+".join(n for n in names if n in chosen),
         "releases": releases,
         "mu_scale": mu_scale,
         "storage_days": plant["model"]["storage_days"],
@@ -46,7 +56,8 @@ def run_case(plant, inputs, case):
     """
     t_start = time.time()
     hourly, log = run_rolling(plant, inputs, case["start"], case["end"], case["forecast"], case["window_days"],
-                              case["forecast_days"], case["known_days"], case["releases"], case["mu_scale"], case["lead_h"],
+                              case["forecast_days"], case["known_days"], case["price_days"],
+                              case["forecast_components"].split("+"), case["releases"], case["mu_scale"], case["lead_h"],
                               case["settlement"])
     daily = daily_totals(hourly)
     row = {

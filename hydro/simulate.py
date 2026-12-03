@@ -5,11 +5,12 @@ schedule, play it against actual inflow (deviating only to stay within the pond
 range, and spilling only what the pond cannot hold), settle it, and start the next day from
 the realized pond level. The forecast covers the first forecast_days days of the window and
 upstream releases are known for the first known_days; later days are planned on each
-component's seasonal mean, the same for every forecast, with prices known throughout.
-Two-settlement pays
-the schedule the day-ahead price and the deviation from it the real-time price. The schedule
-is fixed lead_h hours before the day starts, on the forecast made then and the pond level
-projected then; at midnight, with the pond level measured, when lead_h is 0.
+component's seasonal mean, the same for every forecast. Prices are known for the first
+price_days; later days are planned on the mean price of the year before, the one μ is built
+from. Two-settlement pays the schedule the day-ahead price and the deviation from it the
+real-time price. The schedule is fixed lead_h hours before the day starts, on the forecast
+made then and the pond level projected then; at midnight, with the pond level measured, when
+lead_h is 0.
 
 Rule hierarchy: the pond range and minimum flow are hard; the ramp limit gives way when it
 conflicts with them. In the real-time step, forced deviations ignore the ramp. At the day
@@ -51,12 +52,24 @@ def release_schedule(plant, index):
     return flow
 
 
-def water_value(plant, inputs, t0):
-    """μ ($/cfs·h): η × mean day-ahead LMP over the year before t0 (past prices only)."""
+def past_price(inputs, t0):
+    """Mean day-ahead LMP ($/MWh) over the year before t0: what a plan assumes of a price it cannot see."""
     past = inputs.loc[t0 - pd.Timedelta(days=MU_LOOKBACK_DAYS): t0 - pd.Timedelta(hours=1), "lmp_da"]
     if past.count() < 24 * MU_LOOKBACK_DAYS:
         raise ValueError(f"the water value at {t0} needs {MU_LOOKBACK_DAYS} days of prices before it")
-    return plant["model"]["eta"] * past.mean()
+    return past.mean()
+
+
+def water_value(plant, inputs, t0):
+    """μ ($/cfs·h): η × mean day-ahead LMP over the year before t0 (past prices only)."""
+    return plant["model"]["eta"] * past_price(inputs, t0)
+
+
+def planning_prices(lmp, known_h, later_price):
+    """The prices ($/MWh) a plan sees: the actual ones for its first known_h hours, later_price after them."""
+    prices = np.array(lmp, float)
+    prices[known_h:] = later_price
+    return prices
 
 
 def realize_day(plant, q_plan, s_plan, inflow, v0, release_flow=None):
@@ -125,16 +138,19 @@ def two_settlement_revenue(plant, lmp_da, lmp_rt, q_plan, q):
     return lmp_da * eta * q_plan + lmp_rt * eta * (q - q_plan)
 
 
-def run_rolling(plant, inputs, start, end, forecast, window_days, forecast_days, known_days, releases, mu_scale, lead_h,
-                settlement, solver="highs"):
+def run_rolling(plant, inputs, start, end, forecast, window_days, forecast_days, known_days, price_days,
+                forecast_components, releases, mu_scale, lead_h, settlement, solver="highs"):
     """Simulate daily rolling operation from `start` to `end` (inclusive days).
 
-    inputs are those of inputs_for_run, for the longest window and lead run on them. A forecast
-    component is planned on its seasonal mean after the window's first forecast_days days, a
-    known one after its first known_days. mu_scale multiplies μ in the solves only. Each day's schedule is fixed lead_h hours before the day starts,
-    on the forecast made then, and its plan starts from the pond level projected then (the first
-    day starts from the run's given level). settlement is one of SETTLEMENTS; two-settlement
-    needs real-time prices for every simulated day.
+    inputs are those of inputs_for_run, for the longest window and lead run on them.
+    forecast_components names the inflow components the forecast must predict; the others are
+    known. A forecast component is planned on its seasonal mean after the window's first
+    forecast_days days, a known one after its first known_days, and prices on the past year's
+    mean after the first price_days. mu_scale multiplies μ in the solves only. Each day's
+    schedule is fixed lead_h hours before the day starts, on the forecast made then, and its
+    plan starts from the pond level projected then (the first day starts from the run's given
+    level). settlement is one of SETTLEMENTS; two-settlement needs real-time prices for every
+    simulated day.
 
     Outputs: (hourly table of the committed and realized schedule, log with one row per daily solve)
     """
@@ -142,6 +158,8 @@ def run_rolling(plant, inputs, start, end, forecast, window_days, forecast_days,
         raise ValueError(f"unknown settlement {settlement!r}; use one of {SETTLEMENTS}")
     if not 0 <= lead_h <= COMMIT_H:
         raise ValueError(f"lead_h must be between 0 and {COMMIT_H}")
+    if price_days < 1:
+        raise ValueError("price_days must be at least 1: the committed day is planned on its own prices")
     p = plant["model"]
     H = 24 * window_days
     release_all = release_schedule(plant, inputs.index) if releases else pd.Series(0.0, index=inputs.index)
@@ -159,18 +177,21 @@ def run_rolling(plant, inputs, start, end, forecast, window_days, forecast_days,
         if settlement == "two-settlement" and window["lmp_rt"].iloc[today].isna().any():
             raise ValueError(f"no real-time prices to settle {t0.date()}")
         fc_from_fixing = inflow_forecast(plant, inputs, t0 - pd.Timedelta(hours=lead_h), lead_h + H, forecast,
-                                         lead_h + 24 * forecast_days, lead_h + 24 * known_days, seasonal)
+                                         lead_h + 24 * forecast_days, lead_h + 24 * known_days, seasonal,
+                                         forecast_components)
         inflow_fc = fc_from_fixing[lead_h:]
         release_flow = release_all.loc[window.index].to_numpy()
-        mu = mu_scale * water_value(plant, inputs, t0)
+        past = past_price(inputs, t0)
+        mu = mu_scale * p["eta"] * past
+        prices = planning_prices(window["lmp_da"], 24 * price_days, past)
 
         v0_plan, prev_q_plan = v0, prev_q
         if lead_h > 0 and day_before is not None:
             v0_plan, prev_q_plan = projected_start(plant, day_before, fc_from_fixing[:lead_h], lead_h)
         try:
-            plan, waived = solve_window(plant, window["lmp_da"], inflow_fc, v0_plan, mu, release_flow, prev_q_plan, solver), False
+            plan, waived = solve_window(plant, prices, inflow_fc, v0_plan, mu, release_flow, prev_q_plan, solver), False
         except InfeasibleWindow:  # rule hierarchy: waive the ramp link to the previous day
-            plan, waived = solve_window(plant, window["lmp_da"], inflow_fc, v0_plan, mu, release_flow, None, solver), True
+            plan, waived = solve_window(plant, prices, inflow_fc, v0_plan, mu, release_flow, None, solver), True
 
         inflow = window["inflow"].to_numpy()[today]
         realized = realize_day(plant, plan["q"][today], plan["s"][today], inflow, v0, release_flow[today])

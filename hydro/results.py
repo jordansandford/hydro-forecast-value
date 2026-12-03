@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 
 from hydro.forecasts import nwm_versions
-from hydro.inputs import day_kinds, forecast_columns, water_year
+from hydro.inputs import day_kinds, forecast_columns, storm_windows, water_year
 from hydro.plant import CFS_H_PER_AF
 from hydro.simulate import WHOLE_PERIOD, run_rolling, run_whole_period, water_value
 
@@ -173,9 +173,19 @@ def loss_by_day(plant, inputs, perfect, other):
     return by_day
 
 
+def paired_cases(cases):
+    """Every case of a run that has a perfect-foresight case with the same other settings, beside
+    it: (the case, its row, the perfect-foresight case)."""
+    others = [c for c in SETTINGS if c != "forecast"]
+    perfect = {tuple(row): case for case, row in cases.loc[cases["forecast"] == "perfect", others].iterrows()}
+    for case, settings in cases[~cases["forecast"].isin(["perfect", WHOLE_PERIOD])].iterrows():
+        if tuple(settings[others]) in perfect:
+            yield case, settings, perfect[tuple(settings[others])]
+
+
 def segment_losses(cases, plants, inputs, daily):
-    """Loss against perfect foresight for every other case that has a perfect-foresight case with
-    the same settings: one row per case and segment, where the splits are the whole period ("all"),
+    """Loss against perfect foresight for each of paired_cases: one row per case and segment,
+    where the splits are the whole period ("all"),
     water_year, day_kind, season, storm (storm windows and the other days) and period (the same,
     with spring's storm windows apart from the rest of the year's). A run with an NWM case is also
     split by nwm_version, the model behind the forecast in hand when each day's schedule was fixed,
@@ -183,14 +193,10 @@ def segment_losses(cases, plants, inputs, daily):
     loss_share_pct is the segment's part of its case's loss.
     """
     with_nwm = (cases["forecast"] == "nwm").any()
-    others = [c for c in SETTINGS if c != "forecast"]
-    perfect = {tuple(row): case for case, row in cases.loc[cases["forecast"] == "perfect", others].iterrows()}
     kinds = day_kinds(plants[cases.index[0]], inputs)  # pond size does not enter
     rows = []
-    for case, settings in cases[~cases["forecast"].isin(["perfect", WHOLE_PERIOD])].iterrows():
-        if tuple(settings[others]) not in perfect:
-            continue
-        by_day = loss_by_day(plants[case], inputs, daily.loc[perfect[tuple(settings[others])]], daily.loc[case])
+    for case, settings, perfect in paired_cases(cases):
+        by_day = loss_by_day(plants[case], inputs, daily.loc[perfect], daily.loc[case])
         days = by_day.index
         day_kind, season = kinds.reindex(days).to_numpy(), days.month.map(SEASONS)
         in_storm = day_kind != "other days"
@@ -208,3 +214,34 @@ def segment_losses(cases, plants, inputs, daily):
     table = pd.DataFrame(rows)
     table.insert(table.columns.get_loc("loss_usd") + 1, "loss_pct", 100 * table["loss_usd"] / table["perfect_usd"])
     return table
+
+
+def mean_around(by_day, days, before, after):
+    """The mean of a table by day on each day counted from each of `days`, from `before` days before
+    it to `after` days after, over those of `days` whose whole span the table holds.
+
+    Outputs: (one row per day counted, 0 being the day itself; how many of `days` it is the mean of)
+    """
+    one_day = pd.Timedelta(days=1)
+    held = days[(days - before * one_day >= by_day.index[0]) & (days + after * one_day <= by_day.index[-1])]
+    around = pd.DataFrame({k: by_day.shift(-k).loc[held].mean() for k in range(-before, after + 1)}).T
+    around.index.name = "day"
+    return around, len(held)
+
+
+def storm_losses(cases, plants, inputs, daily):
+    """Loss against perfect foresight by storm window for each of paired_cases: one row per case
+    and window that the case's period touches, with the window as storm_windows describes it, the
+    season of its day of highest natural inflow, and its part of loss_by_day. loss_share_pct is
+    the window's part of its case's loss."""
+    windows, window = storm_windows(plants[cases.index[0]], inputs)  # pond size does not enter
+    windows.insert(windows.columns.get_loc("peak_day"), "season", windows["peak_day"].dt.month.map(SEASONS))
+    tables = []
+    for case, settings, perfect in paired_cases(cases):
+        by_day = loss_by_day(plants[case], inputs, daily.loc[perfect], daily.loc[case])
+        sums = by_day.groupby(window.reindex(by_day.index)).sum()
+        table = windows.drop(columns="peak_day").join(sums, how="inner").reset_index()
+        table.insert(table.columns.get_loc("loss_usd") + 1, "loss_pct", 100 * table["loss_usd"] / table["perfect_usd"])
+        table["loss_share_pct"] = 100 * table["loss_usd"] / by_day["loss_usd"].sum()
+        tables.append(pd.DataFrame([settings[SETTINGS]] * len(table)).reset_index(drop=True).join(table))
+    return pd.concat(tables, ignore_index=True).astype({"forced_h": int})

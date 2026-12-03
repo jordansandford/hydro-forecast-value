@@ -6,6 +6,8 @@
     years     loss against perfect foresight by water year, with the part on storm days (a table)
     segments  loss against perfect foresight for every case of the run, over the whole period and
               split by water year, kind of day, season and, in a run with NWM, model version (a table)
+    around    mean loss by day around a storm, for a few pond sizes (a table)
+    storms    loss against perfect foresight by storm window, for every case of the run (a table)
     sweep     loss against pond size: over all days, for each period, and the all-days loss
               stacked by period; with the segments table it is drawn from. --split storm shows
               the storm windows as one period, in a file of its own
@@ -23,9 +25,10 @@ import pandas as pd
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 
-from hydro.inputs import forecast_columns, mean_inflow, storm_days, water_year
+from hydro.inputs import forecast_columns, lone_storm_peaks, mean_inflow, storm_cutoff, storm_days, storms, water_year
 from hydro.plant import load_plant
-from hydro.results import SETTINGS, daily_adjusted_revenue, loss_by_day, read_cases, segment_losses
+from hydro.results import (SETTINGS, daily_adjusted_revenue, loss_by_day, mean_around, paired_cases, read_cases, segment_losses,
+                           storm_losses)
 from hydro.settings import RESULTS
 from hydro.simulate import WHOLE_PERIOD, inputs_for_run
 
@@ -39,6 +42,10 @@ SWEEP_PERIODS = {
                "storms Mar-May": ("Storm windows, March–May", BLUE)},
     "storm": {"other days": ("Other days", GRID), "storm windows": ("Storm windows", RUST)},
 }
+# Around a storm: the pond sizes shown (days of mean inflow; None is the plant's own), and the days
+# before and after the day of peak flow.
+AROUND_PONDS = (0.1, None, 5.0)
+AROUND_DAYS = (3, 6)
 # The settings a tornado shows, top to bottom, each with its row title and how a value of it reads.
 ROWS = {"forecast_components": ("Inflow that is forecast", "{:.0%}"), "lead_h": ("Schedule fixed ahead", "{} h"),
         "known_days": ("Dam releases known", "{} d"), "forecast_days": ("Forecast covers", "{} d"),
@@ -69,10 +76,12 @@ def main():
     inputs = inputs_for_run(own, cases["start"].min(), cases["end"].max(), cases["window_days"].max(), cases["lead_h"].max())
     path = RESULTS / f"{name}_{args.figure}{ending}"
 
-    if args.figure == "segments":
+    if args.figure in ("segments", "storms"):
         draw(cases, plants, inputs, rows, path)
     elif args.figure == "tornado":
         draw([read_cases(RESULTS / f"{n}.csv") for n in args.name], inputs, path)
+    elif args.figure == "around":
+        draw(cases, plants, inputs, rows, path, own["model"]["storage_days"])
     elif args.figure == "sweep":
         if args.split != ap.get_default("split"):
             path = path.with_stem(f"{path.stem}_{args.split}")
@@ -195,6 +204,46 @@ def table_segments(cases, plants, inputs, daily, path):
     varied = [c for c in SETTINGS if table[c].nunique() > 1]
     whole = table.loc[table["split"] == "all", [*varied, "perfect_usd", "loss_usd", "loss_pct", "extra_spill_af", "forced_h"]]
     print(whole.to_string(index=False, float_format=lambda x: f"{x:,.2f}"))
+
+
+def table_storms(cases, plants, inputs, daily, path):
+    """The table of storm_losses. Printed for its first case: the storms behind the windows, the
+    loss by how much of a window is above turbine capacity and by season, and the costliest windows."""
+    table = storm_losses(cases, plants, inputs, daily)
+    table.to_csv(path, index=False)
+    first = table[(table[SETTINGS] == table.iloc[0][SETTINGS]).all(axis=1)]
+    plant = plants[cases.index[0]]
+    found = storms(plant, inputs)["steepest"].between(cases["start"].min(), pd.Timestamp(cases["end"].max()) + pd.Timedelta(hours=23))
+    print(f"\tstorms: a rise of natural inflow above {storm_cutoff(plant):,.0f} cfs; {found.sum()} in the run's period, "
+          f"in {len(first)} windows of {first['days'].sum()} days")
+    sizes = pd.cut(first["above_capacity"], [-1, 0, 0.25, 0.75, 1], labels=["never", "up to 1/4", "1/4 to 3/4", "more"])
+    for title, groups in (("share of hours above turbine capacity", sizes), ("season", first["season"])):
+        by = first.groupby(groups, observed=True)
+        print(pd.DataFrame({"windows": by.size(), "days": by["days"].sum(), "loss_usd": by["loss_usd"].sum(),
+                            "usd_per_window": by["loss_usd"].mean(), "loss_pct": 100 * by["loss_usd"].sum() / by["perfect_usd"].sum(),
+                            "loss_share_pct": by["loss_share_pct"].sum()}).rename_axis(title)
+              .to_string(float_format=lambda x: f"{x:,.1f}"))
+    shown = ["first_day", "days", "storms", "rise_cfs", "season", "peak_cfs", "above_capacity", "loss_usd", "loss_pct", "loss_share_pct"]
+    print(first.nlargest(10, "loss_usd")[shown].to_string(index=False, float_format=lambda x: f"{x:,.2f}"))
+
+
+def table_around(cases, plants, inputs, daily, path, own_days):
+    """Mean persistence loss on each day counted from a storm's day of peak flow, for the ponds of
+    AROUND_PONDS among the cases that share the first one's other settings. The storms are those
+    alone in their window. own_days is the plant's own pond."""
+    peaks = lone_storm_peaks(plants[cases.index[0]], inputs)
+    fixed = [c for c in SETTINGS if c != "storage_days"]
+    first = next(paired_cases(cases))[1]
+    ponds = {}
+    for case, settings, perfect in paired_cases(cases):
+        shown = any(abs(settings["storage_days"] - (pond or own_days)) < 1e-6 for pond in AROUND_PONDS)
+        if shown and (settings[fixed] == first[fixed]).all():
+            by_day = loss_by_day(plants[case], inputs, daily.loc[perfect], daily.loc[case])
+            ponds[settings["storage_days"]], count = mean_around(by_day, peaks, *AROUND_DAYS)
+    table = pd.concat(ponds, names=["storage_days"]).sort_index()
+    table.to_csv(path)
+    print(f"\tloss_usd a day, the mean of {count} storms alone in their window, by day from the day of peak flow")
+    print(table["loss_usd"].unstack("day").to_string(float_format=lambda x: f"{x:,.0f}"))
 
 
 def plot_sweep(cases, plants, inputs, daily, path, segments_path, own_days, split):
@@ -342,6 +391,7 @@ def plot_tornado(runs, inputs, path):
 
 FIGURES = {"hourly": (plot_hourly, "hourly", ".png"), "daily": (plot_daily, "daily", ".png"),
            "years": (table_years, "daily", ".csv"), "segments": (table_segments, "daily", ".csv"),
+           "storms": (table_storms, "daily", ".csv"), "around": (table_around, "daily", ".csv"),
            "sweep": (plot_sweep, "daily", ".png"), "tornado": (plot_tornado, "daily", ".png")}
 
 

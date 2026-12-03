@@ -78,39 +78,83 @@ def natural_rise(plant, inputs):
     return mean_24h.shift(-23) - mean_24h.shift(1)
 
 
-def storm_days(plant, inputs):
-    """True for each day of `inputs` in a storm window, judged on natural inflow alone.
-
-    A storm is a run of hours whose natural_rise is above the STORM_RISE_QUANTILE of that rise over
-    the hours of REFERENCE_PERIOD. Its window runs from STORM_DAYS_BEFORE days before the day of
-    its steepest hour, when foresight can still make room, to STORM_DAYS_AFTER days after the day
-    natural inflow then peaks.
-    """
+def storm_cutoff(plant):
+    """The rise of natural inflow that makes a storm (cfs): the STORM_RISE_QUANTILE of natural_rise
+    over the hours of REFERENCE_PERIOD, whatever period a run covers."""
     first, last = REFERENCE_PERIOD
     day = pd.Timedelta(days=1)
     record = build_inputs(plant, (pd.Timestamp(first) - day).date(), (pd.Timestamp(last) + day).date())  # a day either side, for the end rises
+    return natural_rise(plant, record).loc[first:last].quantile(STORM_RISE_QUANTILE)
+
+
+def storms(plant, inputs):
+    """One row per storm of `inputs`, judged on natural inflow alone: a run of hours whose
+    natural_rise is above storm_cutoff. steepest is its hour of largest rise, rise_cfs that rise,
+    and peak the hour natural inflow then peaks."""
     natural, rise = inputs[forecast_columns(plant)].sum(axis=1), natural_rise(plant, inputs)
-    above = rise > natural_rise(plant, record).loc[first:last].quantile(STORM_RISE_QUANTILE)
+    above = rise > storm_cutoff(plant)
+    rows = []
+    for _, run in rise[above].groupby((above != above.shift(fill_value=False)).cumsum()[above]):
+        steepest = run.idxmax()
+        peak = natural.loc[steepest: run.index[-1] + pd.Timedelta(days=1)].idxmax()  # a rise looks 24 hours ahead of its hour
+        rows.append({"steepest": steepest, "rise_cfs": run.max(), "peak": peak})
+    return pd.DataFrame(rows, columns=["steepest", "rise_cfs", "peak"])
+
+
+def storm_days(plant, inputs):
+    """True for each day of `inputs` in a storm window: from STORM_DAYS_BEFORE days before the day
+    of a storm's steepest hour, when foresight can still make room, to STORM_DAYS_AFTER days after
+    the day of its peak."""
+    day = pd.Timedelta(days=1)
     in_window = pd.Series(False, index=pd.date_range(inputs.index[0].normalize(), inputs.index[-1].normalize(), freq="D"))
-    for _, storm in rise[above].groupby((above != above.shift(fill_value=False)).cumsum()[above]):
-        steepest = storm.idxmax()
-        peak = natural.loc[steepest: storm.index[-1] + day].idxmax()  # a rise looks 24 hours ahead of its hour
-        in_window.loc[steepest.normalize() - STORM_DAYS_BEFORE * day: peak.normalize() + STORM_DAYS_AFTER * day] = True
+    for storm in storms(plant, inputs).itertuples():
+        in_window.loc[storm.steepest.normalize() - STORM_DAYS_BEFORE * day: storm.peak.normalize() + STORM_DAYS_AFTER * day] = True
     return in_window
+
+
+def storm_windows(plant, inputs):
+    """The storm windows of `inputs`, each a run of consecutive storm-window days, numbered from 1.
+
+    Outputs: (one row per window: first_day; days, its length; storms, how many it
+             holds, and rise_cfs, the largest rise among them; peak_day, its day of highest
+             natural inflow; peak_cfs, its highest total inflow; above_capacity, the share of its
+             hours with total inflow above turbine capacity,
+             the window each day of `inputs` is in, 0 for a day in none)
+    """
+    in_window = storm_days(plant, inputs)
+    window = (in_window & ~in_window.shift(fill_value=False)).cumsum().where(in_window, 0)
+    found = storms(plant, inputs)
+    of_storm = found.groupby(window[found["steepest"].dt.normalize()].to_numpy())["rise_cfs"]
+    of_hour = pd.Series(window[inputs.index.normalize()].to_numpy(), index=inputs.index)
+    inflow = inputs["inflow"].groupby(of_hour)
+    natural = inputs[forecast_columns(plant)].sum(axis=1).resample("D").mean()
+    table = pd.DataFrame({
+        "first_day": pd.Series(window.index, index=window).groupby(level=0).first(),
+        "days": window.groupby(window).size(),
+        "storms": of_storm.size(),
+        "rise_cfs": of_storm.max(),
+        "peak_day": natural.groupby(window).idxmax(),
+        "peak_cfs": inflow.max(),
+        "above_capacity": (inputs["inflow"] > plant["model"]["q_max"]).groupby(of_hour).mean(),
+    }).drop(index=0, errors="ignore").astype({"storms": int})
+    table.index.name = "window"
+    return table, window
+
+
+def lone_storm_peaks(plant, inputs):
+    """The day natural inflow peaks in each storm of `inputs` that is alone in its window."""
+    windows, window = storm_windows(plant, inputs)
+    found = storms(plant, inputs)
+    alone = windows.loc[window[found["steepest"].dt.normalize()].to_numpy(), "storms"].to_numpy() == 1
+    return pd.DatetimeIndex(found.loc[alone, "peak"].dt.normalize())
 
 
 def day_kinds(plant, inputs):
     """Each day of `inputs` as "overflow storms" (a storm window with inflow above turbine capacity
-    in some hour), "storms below capacity" (any other storm window) or "other days". A window is a
-    run of consecutive storm-window days.
-    """
-    storm = storm_days(plant, inputs)
-    window = (storm != storm.shift(fill_value=False)).cumsum()[storm]
-    peak_cfs = inputs["inflow"].resample("D").max()[storm]
-    overflow = peak_cfs.groupby(window).transform("max") > plant["model"]["q_max"]
-    kinds = pd.Series("other days", index=storm.index)
-    kinds[storm] = overflow.map({True: "overflow storms", False: "storms below capacity"})
-    return kinds
+    in some hour), "storms below capacity" (any other storm window) or "other days"."""
+    windows, window = storm_windows(plant, inputs)
+    overflow = windows["peak_cfs"] > plant["model"]["q_max"]
+    return window.map(overflow.map({True: "overflow storms", False: "storms below capacity"})).fillna("other days")
 
 
 def mean_inflow(plant):

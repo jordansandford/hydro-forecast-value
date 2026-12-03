@@ -77,7 +77,7 @@ def main():
                 args.price_days, args.forecast_components, args.mu_scale, args.forecast):
             case = case_settings(plant, args.start, args.end, forecast, window_days, forecast_days, known_days,
                                  price_days, components, releases == "on", mu_scale, lead_h, settlement)
-            if tuple(case.values()) not in held:  # two flag values can name one case (price days beyond the window)
+            if tuple(case.values()) not in held:  # two flag values can name one case (components in another order)
                 held.add(tuple(case.values()))
                 new.append((plant, case))
     print(f"\t{len(new)} cases to simulate, {len(held) - len(new)} already in {paths['cases'].name}", flush=True)

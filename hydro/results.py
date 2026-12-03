@@ -38,7 +38,7 @@ def case_settings(plant, start, end, forecast, window_days, forecast_days, known
         "window_days": window_days,
         "forecast_days": forecast_days,
         "known_days": known_days,
-        "price_days": window_days if price_days is None else min(price_days, window_days),
+        "price_days": window_days if price_days is None else price_days,
         "forecast_components": "+".join(n for n in names if n in chosen),
         "releases": releases,
         "mu_scale": mu_scale,

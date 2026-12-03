@@ -9,13 +9,14 @@ import argparse
 import matplotlib.pyplot as plt
 import pandas as pd
 
-from hydro.inputs import build_inputs, forecast_columns, load_gauge, water_year
+from hydro.inputs import build_inputs, forecast_columns, load_gauge, seasonal_inflow, storm_days, water_year
 from hydro.plant import load_plant
 from hydro.settings import BASE, RESULTS
 
 BLUE, ORANGE, GRAY = "#2a78d6", "#eb6834", "#8a8984"
 
 SEASON = range(6, 11)                 # Jun-Oct, for the summer forecast-share statistic
+MELT_MONTHS = (3, 4, 5)               # left out of the storm statistic: melt keeps every component high
 ALIGN_LAGS_H = range(0, 25)           # shifts tried when lining up a gauge with the one it is taken out of
 
 # Storm screen: candidate storm weeks in the forecast part of inflow
@@ -37,6 +38,7 @@ def main():
     forecast_cols = forecast_columns(plant)
     inputs["forecastable"] = inputs[forecast_cols].sum(axis=1)
     summarize(inputs, forecast_cols)
+    report_known_in_storms(plant, inputs)
     taken_out = {name for c in plant["inflow"]["components"] for name in c.get("less", [])}
     report_taken_out(plant, inputs, args.start, args.end)
     for c in plant["inflow"]["components"]:
@@ -77,6 +79,24 @@ def summarize(inputs, forecast_cols):
         gap = g["inflow"].isna()
         longest = gap.groupby((~gap).cumsum()).sum().max()
         print(f"\t  {year}: inflow {gap.sum():,} (longest gap {longest:,} h), price {g['lmp_da'].isna().sum():,}")
+
+
+def report_known_in_storms(plant, inputs):
+    """How much of a storm arrives through the components a plan takes as known: their flow in
+    storm windows beside other days, their share of the water above the seasonal mean in storm
+    windows, and how closely their daily departures from that mean follow the forecast components'."""
+    names = [c["name"] for c in plant["inflow"]["components"]]
+    known = [n for n in names if n not in forecast_columns(plant)]
+    daily = inputs[names].resample("D").mean()
+    above = daily - seasonal_inflow(plant, daily.index)
+    rest = ~daily.index.month.isin(MELT_MONTHS)
+    storm = storm_days(plant, inputs).reindex(daily.index, fill_value=False) & rest
+    surplus = above[storm].clip(lower=0).sum()
+    follows = above[known].sum(axis=1).corr(above[forecast_columns(plant)].sum(axis=1))
+    print(f"\tknown components ({'+'.join(known)}) outside March-May: {daily.loc[storm, known].sum(axis=1).mean():,.0f} cfs in storm "
+          f"windows, {daily.loc[rest & ~storm, known].sum(axis=1).mean():,.0f} on other days")
+    print(f"\t  they hold {surplus[known].sum() / surplus.sum():.0%} of the water above the seasonal mean in those storm windows; "
+          f"their daily departure from it follows the forecast components' (r {follows:.2f})")
 
 
 def report_taken_out(plant, inputs, start, end):

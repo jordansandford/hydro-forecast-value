@@ -32,59 +32,39 @@ Raw data is downloaded automatically the first time it is needed and stored in `
 - Forecasts: NOAA National Water Model medium-range forecasts from the public archive on Google
   Cloud, read with HTTP range requests (only the streamflow chunk of each file is downloaded)
 
-## Reproduce
+## Run
 
-Run from the repo root:
+Run from the repo root.
 
 ```bash
 python -m scripts.check_inputs config/wilder.yaml   # build inputs, data sense checks
 python -m scripts.check_model                       # hand-solved model sense checks
 
-# storm week: three forecasts, with and without the recreational release; then its figure
-python -m scripts.run config/wilder.yaml --start 2025-10-30 --end 2025-11-05 \
-    --forecast perfect persistence nwm --releases on off --hourly
-python -m scripts.figures config/wilder.yaml hourly
-
-# base case: water years 2019-2026 in one run, perfect foresight vs persistence; then the loss
-# by water year
+# the base case: water years 2019-2026, perfect foresight beside persistence; then its loss by
+# water year
 python -m scripts.run config/wilder.yaml --name base
 python -m scripts.figures config/wilder.yaml years --name base
 
-# one year; then the daily revenue gap
-python -m scripts.run config/wilder.yaml --start 2024-01-01 --end 2024-12-31
-python -m scripts.figures config/wilder.yaml daily
+# change a setting: a flag overrides the base case for one run, here schedules fixed at midnight
+python -m scripts.run config/wilder.yaml --name midnight --lead-h 0
 
-# what the settlement rule is worth: the base beside the same run with every hour paid the
-# day-ahead price
-python -m scripts.run config/wilder.yaml --settlement two-settlement day-ahead --name settlement
+# sweep a setting: a flag given several values runs each, here pond sizes in days of mean inflow,
+# planned 30 days ahead; then the loss against pond size
+python -m scripts.run config/wilder.yaml --name ponds --window-days 30 --storage-days 0.1 0.5 2 10
+python -m scripts.figures config/wilder.yaml sweep --name ponds
 
-# what the decision time is worth: the base, whose schedules are fixed at 10:00 the day before,
-# beside the same run with schedules fixed at midnight
-python -m scripts.run config/wilder.yaml --lead-h 14 0 --name lead
-
-# pond size: the plant's own pond, then ponds from none (run-of-river) to 20 days of mean
-# inflow added to the same run; then the loss against pond size, with its table by water year,
-# kind of day and season
-python -m scripts.run config/wilder.yaml --name storage
-python -m scripts.run config/wilder.yaml --name storage \
-    --storage-days 0 0.1 0.25 0.5 1 1.5 2 3 4 5 7 10 15 20
-python -m scripts.figures config/wilder.yaml sweep --name storage
-
-# the same sweep planned 30 days ahead: the forecasts cover the first 7 days of each window and
-# every case plans the rest on the seasonal mean inflow, so a large pond is not run on a
-# one-week view
-python -m scripts.run config/wilder.yaml --name storage_tail --window-days 30
-python -m scripts.run config/wilder.yaml --name storage_tail --window-days 30 \
-    --storage-days 0 0.01 0.02 0.05 0.1 0.25 0.5 1 1.5 2 3 3.5 4 5 6 7 8 10 12 15 20 30 50 100
-python -m scripts.figures config/wilder.yaml sweep --name storage_tail
+# a storm week with every hour kept and the National Water Model forecast; then its figure
+python -m scripts.run config/wilder.yaml --start 2025-10-30 --end 2025-11-05 \
+    --forecast perfect persistence nwm --releases on --hourly
+python -m scripts.figures config/wilder.yaml hourly
 ```
 
-Any list-valued flag is crossed with the others. Each run prints its table and writes
-`results/<name>.csv` (one row per case) and `results/<name>_daily.csv`; `--hourly` adds
-`results/<name>_hourly.csv`. Running a name again adds the cases it does not hold yet and keeps
-the rest; `--overwrite` starts it afresh. Without `--name` the name is `scratch`, which the next
-run replaces. Cases run side by side, one per processor core. `python -m scripts.run -h` lists
-the flags.
+The base case is in `hydro/settings.py`, one line per setting; `python -m scripts.run -h` and
+`python -m scripts.figures -h` list the flags and the figures. Flags given several values are
+crossed. A run prints its table and writes `results/<name>.csv` (one row per case) and
+`results/<name>_daily.csv`; `--hourly` adds `results/<name>_hourly.csv`. Running a name again adds
+the cases it does not hold yet and keeps the rest; `--overwrite` starts it afresh. Without `--name`
+the name is `scratch`, which the next run replaces. Cases run side by side, one per processor core.
 
 ## Layout
 

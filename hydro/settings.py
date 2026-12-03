@@ -19,6 +19,8 @@ BASE = {
     "price_days": None,                      # days of the window prices are known; None is all of it
     "forecast_components": None,             # inflow components to forecast, joined by "+"; None is the plant config's
     "mu_scale": 1.0,                         # multiplies the water value μ in the solves
+    "storm_scale": 1.0,                      # multiplies the storm part of natural inflow in the storm windows of June to February
+    "spring_storm_scale": 1.0,               # the same in the storm windows of March to May, which are melt surges
     "storage_days": None,                    # pond volume in days of mean inflow; None is the plant's own
     "lead_h": 14,                            # schedule fixed this long before its day: ISO-NE offers are due at 10:00
     "settlement": "two-settlement",          # deviations from the schedule at the real-time price; or "day-ahead"
@@ -32,6 +34,7 @@ POND_START = 0.5                                 # every case starts with the po
 REFERENCE_PERIOD = ("2018-10-01", "2026-09-30")  # the days behind the storm, seasonal and mean-inflow statistics
 STORM_RISE_QUANTILE = 0.95                       # a storm's rise in natural inflow from one 24 hours to the next is in the top 5%
 STORM_DAYS_BEFORE, STORM_DAYS_AFTER = 1, 3       # the storm window: from before the day of steepest rise to after the day of peak flow
+SPRING_MONTHS = (3, 4, 5)                        # a storm window whose natural inflow is highest in them is a melt surge
 SEASONAL_SMOOTHING_DAYS = 7                      # a seasonal mean also averages days this close to the same day of the year
 MAX_GAP_H = 12                                   # longest gauge gap interpolated: USGS ice estimates come up to 12 h apart
 EST = "Etc/GMT+5"                                # naive fixed EST (UTC-5) all year, no DST; the POSIX sign is inverted

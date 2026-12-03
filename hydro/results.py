@@ -16,7 +16,8 @@ from hydro.simulate import WHOLE_PERIOD, run_rolling, run_whole_period, water_va
 
 # The columns that identify a case in a results table.
 SETTINGS = ["plant", "start", "end", "forecast", "window_days", "forecast_days", "known_days", "price_days",
-            "forecast_components", "releases", "mu_scale", "storage_days", "lead_h", "settlement"]
+            "forecast_components", "releases", "mu_scale", "storm_scale", "spring_storm_scale", "storage_days", "lead_h",
+            "settlement"]
 SEASONS = dict(zip([12, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], ["Dec-Feb"] * 3 + ["Mar-May"] * 3 + ["Jun-Aug"] * 3 + ["Sep-Nov"] * 3))
 
 
@@ -31,6 +32,8 @@ def case_settings(plant, start, end, forecast, window_days, forecast_days, known
     chosen = forecast_columns(plant) if forecast_components is None else forecast_components.split("+")
     if set(chosen) - set(names):
         raise ValueError(f"unknown inflow components {sorted(set(chosen) - set(names))}; the plant has {names}")
+    if forecast == "nwm" and (plant["model"]["storm_scale"], plant["model"]["spring_storm_scale"]) != (1, 1):
+        raise ValueError("NWM forecasts are of the observed river, not of one with its storms scaled")
     return {
         "plant": plant["name"],
         "start": str(pd.Timestamp(start).date()),
@@ -43,6 +46,8 @@ def case_settings(plant, start, end, forecast, window_days, forecast_days, known
         "forecast_components": "+".join(n for n in names if n in chosen),
         "releases": releases,
         "mu_scale": mu_scale,
+        "storm_scale": plant["model"]["storm_scale"],
+        "spring_storm_scale": plant["model"]["spring_storm_scale"],
         "storage_days": plant["model"]["storage_days"],
         "lead_h": lead_h,
         "settlement": settlement,

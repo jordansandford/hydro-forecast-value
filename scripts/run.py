@@ -44,6 +44,10 @@ def main():
                     help='inflow components a forecast must predict, joined by "+", the rest being known; '
                          "those the plant config marks if left out")
     ap.add_argument("--mu-scale", nargs="+", type=float, default=[BASE["mu_scale"]])
+    ap.add_argument("--storm-scale", nargs="+", type=float, default=[BASE["storm_scale"]],
+                    help="multiplies the storm part of natural inflow in the storm windows of June to February")
+    ap.add_argument("--spring-storm-scale", nargs="+", type=float, default=[BASE["spring_storm_scale"]],
+                    help="the same in the storm windows of March to May")
     ap.add_argument("--storage-days", nargs="+", type=float, default=[BASE["storage_days"]],
                     help="pond volume in days of mean inflow (0 is run-of-river); the plant's own if left out")
     ap.add_argument("--lead-h", nargs="+", type=int, default=[BASE["lead_h"]],
@@ -69,8 +73,9 @@ def main():
 
     inflow_cfs = mean_inflow(load_plant(args.config))
     new = []
-    for storage_days in args.storage_days:
-        plant = load_plant(args.config, storage_days, inflow_cfs)
+    rivers = list(itertools.product(args.storm_scale, args.spring_storm_scale))
+    for storage_days, river in itertools.product(args.storage_days, rivers):
+        plant = load_plant(args.config, storage_days, inflow_cfs, *river)
         for (settlement, lead_h, releases, window_days, forecast_days, known_days, price_days, components, mu_scale,
              forecast) in itertools.product(
                 args.settlement, args.lead_h, args.releases, args.window_days, args.forecast_days, args.known_days,
@@ -79,18 +84,19 @@ def main():
                                  price_days, components, releases == "on", mu_scale, lead_h, settlement)
             if tuple(case.values()) not in held:  # two flag values can name one case (components in another order)
                 held.add(tuple(case.values()))
-                new.append((plant, case))
+                new.append((plant, case, river))
     print(f"\t{len(new)} cases to simulate, {len(held) - len(new)} already in {paths['cases'].name}", flush=True)
 
     RESULTS.mkdir(exist_ok=True)
     failed = []
     if new:
-        inputs = inputs_for_run(load_plant(args.config), args.start, args.end, max(args.window_days), max(args.lead_h))
-        if any(case["forecast"] == "nwm" for _, case in new):  # before the cases start: they only read it
+        inputs = {river: inputs_for_run(load_plant(args.config, None, None, *river), args.start, args.end,
+                                        max(args.window_days), max(args.lead_h)) for river in {river for _, _, river in new}}
+        if any(case["forecast"] == "nwm" for _, case, _ in new):  # before the cases start: they only read it
             fetch_nwm(load_plant(args.config), args.start, args.end, args.lead_h)
         first = int(table.index.max()) + 1 if len(table) else 0
         with ProcessPoolExecutor(max_workers=min(args.workers, len(new))) as pool:
-            numbers = {pool.submit(run_case, plant, inputs, case): first + i for i, (plant, case) in enumerate(new)}
+            numbers = {pool.submit(run_case, plant, inputs[river], case): first + i for i, (plant, case, river) in enumerate(new)}
             for done in as_completed(numbers):
                 number = numbers[done]
                 if done.exception():  # the cases that finish after it are still written

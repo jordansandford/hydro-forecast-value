@@ -72,6 +72,7 @@ def main():
 
     inflow_cfs = mean_inflow(load_plant(args.config))
     own = load_plant(args.config, mean_inflow_cfs=inflow_cfs)
+    # Each case's pond on the observed river, whatever river it was run on: storm windows are judged on that one.
     plants = {case: load_plant(args.config, days, inflow_cfs) for case, days in cases["storage_days"].items()}
     inputs = inputs_for_run(own, cases["start"].min(), cases["end"].max(), cases["window_days"].max(), cases["lead_h"].max())
     path = RESULTS / f"{name}_{args.figure}{ending}"

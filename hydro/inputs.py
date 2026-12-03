@@ -5,17 +5,29 @@ Inflow is a sum of components from the plant config:
 Components marked forecast: true are the part a forecast must predict; the rest are known.
 A component listed under another's `less` is taken out of it: both gauges measure that water.
 For Wilder: I = (Wells River − 1.3 × Passumpsic), known, + 1.3 × Passumpsic + k × White River, forecast.
+
+A plant loaded with a storm scale other than 1 has a river whose storms are larger or smaller than
+those observed (scale_storms). Storms are always found, and a day of storage measured, on the
+observed river.
 """
 
 import numpy as np
 import pandas as pd
 
-from hydro.settings import (MAX_GAP_H, REFERENCE_PERIOD, SEASONAL_SMOOTHING_DAYS, STORM_DAYS_AFTER, STORM_DAYS_BEFORE,
-                            STORM_RISE_QUANTILE)
+from hydro.settings import (MAX_GAP_H, REFERENCE_PERIOD, SEASONAL_SMOOTHING_DAYS, SPRING_MONTHS, STORM_DAYS_AFTER,
+                            STORM_DAYS_BEFORE, STORM_RISE_QUANTILE)
 from hydro.sources import isone, usgs
 
 
 def build_inputs(plant, start, end):
+    """Hourly input table for one plant over [start, end], as observed_inputs describes it: the
+    observed river, or one with its storms scaled if the plant was loaded so."""
+    observed = observed_inputs(plant, start, end)
+    scales = plant["model"]["storm_scale"], plant["model"]["spring_storm_scale"]
+    return observed if scales == (1, 1) else scale_storms(plant, observed, *scales)
+
+
+def observed_inputs(plant, start, end):
     """Hourly input table for one plant over [start, end], on a naive fixed-EST index.
 
     Columns: lmp_da and lmp_rt, the day-ahead and real-time price ($/MWh; lmp_rt is empty before
@@ -61,6 +73,27 @@ def build_inputs(plant, start, end):
     return df
 
 
+def scale_storms(plant, observed, storm_scale, spring_storm_scale):
+    """`observed` inputs with the storms of the forecast components scaled. In each storm window
+    a component's storm part is its flow above the straight line joining its flow at the window's
+    first and last hours; that part is multiplied by spring_storm_scale in a window whose natural
+    inflow is highest in SPRING_MONTHS and by storm_scale in any other. Outside the windows, and
+    for the known components, the river is as observed. A window cut by an end of `observed` is
+    scaled over the part that is there."""
+    names = [c["name"] for c in plant["inflow"]["components"]]
+    scaled = observed.copy()
+    for window in storm_windows(plant, observed)[0].itertuples():
+        scale = spring_storm_scale if window.peak_day.month in SPRING_MONTHS else storm_scale
+        hours = slice(window.first_day, window.first_day + pd.Timedelta(days=window.days) - pd.Timedelta(hours=1))
+        for name in forecast_columns(plant):
+            flow = observed.loc[hours, name].dropna()
+            if len(flow) > 1:
+                line = np.interp(flow.index.asi8, flow.index.asi8[[0, -1]], flow.to_numpy()[[0, -1]])
+                scaled.loc[flow.index, name] = flow + (scale - 1) * (flow - line).clip(lower=0)
+    scaled["inflow"] = scaled[names].sum(axis=1, min_count=len(names))
+    return scaled
+
+
 def forecast_columns(plant):
     """Names of the inflow components that a forecast must predict."""
     return [c["name"] for c in plant["inflow"]["components"] if c["forecast"]]
@@ -83,7 +116,7 @@ def storm_cutoff(plant):
     over the hours of REFERENCE_PERIOD, whatever period a run covers."""
     first, last = REFERENCE_PERIOD
     day = pd.Timedelta(days=1)
-    record = build_inputs(plant, (pd.Timestamp(first) - day).date(), (pd.Timestamp(last) + day).date())  # a day either side, for the end rises
+    record = observed_inputs(plant, (pd.Timestamp(first) - day).date(), (pd.Timestamp(last) + day).date())  # a day either side, for the end rises
     return natural_rise(plant, record).loc[first:last].quantile(STORM_RISE_QUANTILE)
 
 
@@ -160,7 +193,7 @@ def day_kinds(plant, inputs):
 def mean_inflow(plant):
     """Mean inflow (cfs) over REFERENCE_PERIOD. A day of storage is 24 hours of it, whatever
     period a run covers."""
-    return build_inputs(plant, *REFERENCE_PERIOD)["inflow"].mean()
+    return observed_inputs(plant, *REFERENCE_PERIOD)["inflow"].mean()
 
 
 def seasonal_inflow(plant, index):

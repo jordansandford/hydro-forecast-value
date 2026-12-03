@@ -7,16 +7,19 @@ outflow is an independent check on it. The observed hourly change in outflow bac
 import argparse
 
 import matplotlib.pyplot as plt
+import pandas as pd
 
-from hydro.inputs import build_inputs, forecast_columns, load_gauge, seasonal_inflow, storm_days, water_year
+from hydro.inputs import (build_inputs, forecast_columns, load_gauge, scale_storms, seasonal_inflow, storm_days, storm_windows,
+                          water_year)
 from hydro.plant import load_plant
-from hydro.settings import BASE, RESULTS
+from hydro.settings import BASE, RESULTS, SPRING_MONTHS
 
 BLUE, ORANGE, GRAY = "#2a78d6", "#eb6834", "#8a8984"
 
 SEASON = range(6, 11)                 # Jun-Oct, for the summer forecast-share statistic
 MELT_MONTHS = (3, 4, 5)               # left out of the storm statistic: melt keeps every component high
 ALIGN_LAGS_H = range(0, 25)           # shifts tried when lining up a gauge with the one it is taken out of
+STORM_SCALE = 2.0                     # the storm scale at which the scaled river is held against the observed one
 
 
 def main():
@@ -33,6 +36,7 @@ def main():
     inputs["forecastable"] = inputs[forecast_cols].sum(axis=1)
     summarize(inputs, forecast_cols)
     report_known_in_storms(plant, inputs)
+    report_scaled_storms(plant, inputs)
     taken_out = {name for c in plant["inflow"]["components"] for name in c.get("less", [])}
     report_taken_out(plant, inputs, args.start, args.end)
     for c in plant["inflow"]["components"]:
@@ -86,6 +90,28 @@ def report_known_in_storms(plant, inputs):
           f"windows, {daily.loc[rest & ~storm, known].sum(axis=1).mean():,.0f} on other days")
     print(f"\t  they hold {surplus[known].sum() / surplus.sum():.0%} of the water above the seasonal mean in those storm windows; "
           f"their daily departure from it follows the forecast components' (r {follows:.2f})")
+
+
+def report_scaled_storms(plant, inputs):
+    """The river with its June-to-February storms scaled by STORM_SCALE beside the observed one:
+    where it differs, that it joins the observed river at both ends of every window, and how much
+    water and how many windows above turbine capacity it adds."""
+    scaled = scale_storms(plant, inputs, STORM_SCALE, 1.0)
+    added = scaled["inflow"] - inputs["inflow"]
+    windows, window = storm_windows(plant, inputs)
+    grows = ~windows["peak_day"].dt.month.isin(SPRING_MONTHS)
+    of_hour = pd.Series(window[inputs.index.normalize()].to_numpy(), index=inputs.index)
+    inside = of_hour.map(grows).fillna(False).astype(bool)
+    ends = added[inside & ((of_hour != of_hour.shift()) | (of_hour != of_hour.shift(-1)))]
+    known = [c["name"] for c in plant["inflow"]["components"] if not c["forecast"]]
+    q_max = plant["model"]["q_max"]
+    passing = [(table["inflow"][inside].groupby(of_hour[inside]).max() > q_max).sum() for table in (inputs, scaled)]
+    print(f"\tstorms x {STORM_SCALE:g} in the {grows.sum()} of {len(windows)} storm windows that peak outside March-May: "
+          f"water added is at least {added.min():,.0f} cfs, at most {added[~inside].abs().max():,.0f} outside them and "
+          f"{ends.abs().max():,.0f} at their first and last hours; known components unchanged: {scaled[known].equals(inputs[known])}")
+    print(f"\t  inflow in those windows +{added[inside].sum() / inputs.loc[inside, 'inflow'].sum():.0%}, over the period "
+          f"+{added.sum() / inputs['inflow'].sum():.1%}; largest hour {scaled['inflow'].max():,.0f} cfs against {inputs['inflow'].max():,.0f}; "
+          f"windows passing turbine capacity {passing[0]} -> {passing[1]}")
 
 
 def report_taken_out(plant, inputs, start, end):

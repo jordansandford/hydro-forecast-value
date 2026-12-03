@@ -14,12 +14,13 @@ from hydro.settings import POND_START
 CFS_H_PER_AF = 43560 / 3600  # 1 acre-foot = 43,560 ft³; 1 cfs·h = 3,600 ft³
 
 
-def load_plant(path, storage_days=None, mean_inflow_cfs=None):
+def load_plant(path, storage_days=None, mean_inflow_cfs=None, storm_scale=1.0, spring_storm_scale=1.0):
     """Read a plant YAML file and add a "model" section in model units.
 
     A day of storage is 24 hours of mean_inflow_cfs. storage_days resizes the pond to that many
     days between the same elevations; None keeps the plant's own volume, measured in days when
-    mean_inflow_cfs is given.
+    mean_inflow_cfs is given. The storm scales make the storms of the plant's river larger or
+    smaller than those observed (hydro.inputs.scale_storms); at 1 it is the observed river.
     """
     with open(path) as f:
         plant = yaml.safe_load(f)
@@ -34,6 +35,8 @@ def load_plant(path, storage_days=None, mean_inflow_cfs=None):
 
     plant["model"] = {
         "storage_days": storage_days,
+        "storm_scale": storm_scale,
+        "spring_storm_scale": spring_storm_scale,
         "cfs_h_per_ft": cfs_h_per_ft,
         "v_min": 0.0,
         "v_max": v_max,

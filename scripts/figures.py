@@ -27,6 +27,8 @@
               hour under perfect foresight, and by forecast. With the table it is drawn from
     release_psi      the two rules for ψ against the number of releases owed: what each costs above
               the best possible, and what the forecast is worth under each
+    release_months   by month of the season, the releases a year due in each case of a run made
+              with --hourly, with the table of those due and delivered
     release_tornado  the cost of a release for each case that changes the first release case in
               one way, one row per setting changed
     release_sweep    releases against pond size: what owing them adds to the persistence loss with
@@ -122,7 +124,7 @@ def main():
 
     if args.figure.startswith("release") and args.forecast:
         cases = cases[cases["forecast"].isin(args.forecast)]
-    if args.figure in ("segments", "storms", "releases", "release_psi"):
+    if args.figure in ("segments", "storms", "releases", "release_psi", "release_months"):
         draw(cases, plants, inputs, rows, path)
     elif args.figure == "tornado":
         draw([read_cases(RESULTS / f"{n}.csv") for n in args.name], inputs, path)
@@ -696,6 +698,50 @@ def plot_tornado(runs, inputs, path):
         plt.close(fig)
 
 
+def table_release_months(cases, plants, inputs, hourly, path):
+    """Where in the season a run's releases fall (a run made with --hourly): for each case with
+    releases and each month, a year's release days, releases due and releases delivered in full,
+    written as a table beside the figure and printed as releases due by month, a row per case.
+    The figure: releases due a year by month, a bar for each way of setting release days under
+    the first case's forecast and the base ψ rule, over the release days the month holds."""
+    rows = []
+    for case, settings in cases[cases["release_on"] != "none"].iterrows():
+        hours, years = hourly.loc[case], settings["solves"] / 365.25
+        can = release_schedule(plants[case], hours.index, settings["release_on"].split("+"), 1.0, 0, 1) > 0
+        days = pd.DataFrame({"release_days": can.resample("D").max(), "due": (hours["release_flow"] > 0).resample("D").max(),
+                             "short": (hours["release_short"] > 1).resample("D").max()})
+        days["delivered"] = days["due"] & ~days["short"]
+        by_month = days[["release_days", "due", "delivered"]].groupby(days.index.month).sum() / years
+        for month, a_year in by_month[by_month["release_days"] > 0].iterrows():
+            rows.append({**settings[SETTINGS], "design": release_design(settings), "month": month, **a_year})
+    table = pd.DataFrame(rows)
+    table.to_csv(path.with_suffix(".csv"), index=False)
+    varied = [c for c in ("forecast", "design", "release_psi") if table[c].nunique() > 1]
+    print(table.pivot_table(index=varied, columns="month", values="due", sort=False).round(1).to_string())
+    print("release days a year:", table.groupby("month")["release_days"].max().round(1).to_dict())
+
+    shown = table[(table["forecast"] == table["forecast"].iloc[0]) & table["release_psi"].isin([BASE["release_psi"], "none"])
+                  | ((table["forecast"] == table["forecast"].iloc[0]) & (table["release_period_weeks"] == 1))]
+    due = shown.drop_duplicates(["design", "month"]).pivot(index="month", columns="design", values="due")[list(dict.fromkeys(shown["design"]))]
+    days = table.groupby("month")["release_days"].max()
+    months = [m for m in due.index if days[m] >= 1]  # not a month with under one release day a year
+    with plt.rc_context({"font.size": 8}):
+        fig, ax = plt.subplots(figsize=(PAGE_WIDTH[0] / 2, 2.8), layout="constrained")
+        width = 0.8 / len(due.columns)
+        ax.bar(range(len(months)), days[months], 0.86, color="none", edgecolor=GRID, lw=0.8, ls=":", label="Release days in the month")
+        for i, (design, color) in enumerate(zip(due.columns, [GRID, AQUA, BLUE, RUST])):
+            ax.bar([m + (i - (len(due.columns) - 1) / 2) * width for m in range(len(months))], due.loc[months, design], 0.9 * width,
+                   color=color, label=design)
+        ax.set_xticks(range(len(months)), [pd.Timestamp(2024, m, 1).strftime("%b") for m in months])
+        ax.tick_params(axis="x", length=0)
+        ax.set_ylabel("Releases a year")
+        ax.grid(axis="y", alpha=0.25)
+        ax.spines[["top", "right"]].set_visible(False)
+        fig.legend(loc="outside lower center", ncols=2, frameon=False, fontsize=7)
+        fig.savefig(path, dpi=300)
+        plt.close(fig)
+
+
 def release_design(case):
     """How a case's release days read: the days of a calendar, or the number chosen and over what."""
     if not case["release_pick"]:
@@ -964,7 +1010,8 @@ FIGURES = {"hourly": (plot_hourly, "hourly", ".png"), "daily": (plot_daily, "dai
            "sweep": (plot_sweep, "daily", ".png"), "tornado": (plot_tornado, "daily", ".png"),
            "window": (plot_window, "daily", ".png"), "bias": (plot_bias, "daily", ".png"),
            "releases": (plot_releases, "daily", ".png"), "release_tornado": (plot_release_tornado, "daily", ".png"),
-           "release_sweep": (plot_release_sweep, "daily", ".png"), "release_psi": (plot_release_psi, "daily", ".png")}
+           "release_sweep": (plot_release_sweep, "daily", ".png"), "release_psi": (plot_release_psi, "daily", ".png"),
+           "release_months": (table_release_months, "hourly", ".png")}
 
 
 if __name__ == "__main__":

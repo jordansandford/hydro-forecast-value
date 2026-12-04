@@ -138,16 +138,21 @@ def nwm_hourly(feature_id, t0, hours, before_h=0):
     return CFS_PER_CMS * (v[:-1] + v[1:]) / 2
 
 
-def nwm_over_gauge(plant, inputs, times):
-    """NWM's flow over the gauge's in the latest hour read before each of `times` (naive EST),
-    from the cycle in hand then: a column per inflow component that has an NWM reach."""
+def day_ahead_share(plant, inputs, days, forecast, lead_h):
+    """A forecast's mean flow over each of `days` as a share of the flow that arrived, for a
+    schedule fixed lead_h hours before the day: a column per inflow component that is forecast,
+    each as the plan saw it with the other components known."""
+    names = [c["name"] for c in plant["inflow"]["components"]]
     share = {}
-    for c in plant["inflow"]["components"]:
-        if "nwm_feature_id" in c:
-            read = pd.DatetimeIndex(times) + pd.Timedelta(hours=c["lag_h"] - 1)  # arrival hour of the latest reading
-            in_nwm = [c["scale"] * nwm_hourly(c["nwm_feature_id"], t, 1, before_h=1)[0] for t in times]
-            share[c["name"]] = np.array(in_nwm) / inputs[c["name"]].reindex(read).to_numpy()
-    return pd.DataFrame(share, index=times)
+    for name in forecast_columns(plant):
+        others = [n for n in names if n != name]
+        rows = []
+        for day in days:
+            arrived = inputs.loc[day: day + pd.Timedelta(hours=23)]
+            seen = inflow_forecast(plant, inputs, day - pd.Timedelta(hours=lead_h), lead_h + 24, forecast, components=[name])[lead_h:]
+            rows.append((seen.mean() - arrived[others].sum(axis=1).mean()) / arrived[name].mean())
+        share[name] = rows
+    return pd.DataFrame(share, index=days)
 
 
 def nwm_versions(plant, times):

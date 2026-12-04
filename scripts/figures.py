@@ -1,7 +1,9 @@
 """Draw a figure or build a table from a run in results/.
 
     hourly    price, natural inflow, outflow and pond level by hour, one line per forecast (a run
-              made with --hourly)
+              made with --hourly). --days cuts a few days from a longer run, --forecast names
+              the forecasts drawn, and --storm-scale draws the cases on a river with its storms
+              scaled, over the inflow as observed
     daily     inflow by day, and the loss adding up over the run with the part in storm windows
     months    by month of the year: mean inflow, the loss in dollars with the part in storm windows,
               and the loss as a share of the month's revenue, each with every water year's value
@@ -83,6 +85,11 @@ def main():
                     help="with --by, the days each panel shows: all of them, or a period of the split")
     ap.add_argument("--stacked", action="store_true",
                     help="a sweep as one panel, the all-days loss stacked by the period it falls in, in a file of its own")
+    ap.add_argument("--days", nargs=2, metavar=("FIRST", "LAST"),
+                    help="the days an hourly figure shows, cut from a longer run, in a file named for the first; all of the run if left out")
+    ap.add_argument("--forecast", nargs="+", choices=LABELS, help="the forecasts an hourly figure shows; all of the run's if left out")
+    ap.add_argument("--storm-scale", type=float,
+                    help="an hourly figure of the run's cases at this storm scale, with the inflow as observed under theirs")
     args = ap.parse_args()
 
     draw, rows_per, ending = FIGURES[args.figure]
@@ -120,6 +127,25 @@ def main():
                 path = path.with_stem(f"{path.stem}_stacked")
             draw(cases, plants, inputs, rows, path, RESULTS / f"{name}_segments.csv", own["model"]["storage_days"], args.split,
                  args.stacked)
+    elif args.figure == "hourly":
+        others = [c for c in SETTINGS if c not in ("forecast", "storm_scale")]
+        first = cases.iloc[0]
+        hours = slice(None) if args.days is None else slice(pd.Timestamp(args.days[0]), pd.Timestamp(args.days[1]) + pd.Timedelta(hours=23))
+
+        def runs_at(storm_scale):  # the run's cases on the river with its storms at this scale, in the legend's order
+            at = (cases[others] == first[others]).all(axis=1) & (cases["storm_scale"] == storm_scale)
+            return {f: rows.loc[case].loc[hours] for f in args.forecast or LABELS for case in cases.index[at & (cases["forecast"] == f)]}
+
+        scale = first["storm_scale"] if args.storm_scale is None else args.storm_scale
+        runs = runs_at(scale)
+        observed = runs_at(1.0).get("perfect") if scale != 1 else None
+        if "perfect" not in runs:
+            raise SystemExit("the run has no perfect-foresight case to compare against")
+        if args.days:
+            path = path.with_stem(f"{path.stem}_{args.days[0]}")
+        if observed is not None:
+            path = path.with_stem(f"{path.stem}_storms_x{scale:g}")
+        draw(plants[cases.index[0]], inputs, runs, path, observed)
     else:
         others = [c for c in SETTINGS if c != "forecast"]
         shown = cases.index[(cases[others] == cases[others].iloc[0]).all(axis=1) & (cases["forecast"] != WHOLE_PERIOD)]
@@ -130,11 +156,13 @@ def main():
     print(f"\twrote {path.relative_to(RESULTS.parent)}")
 
 
-def plot_hourly(plant, inputs, runs, path):
+def plot_hourly(plant, inputs, runs, path, observed=None):
     """Blue is perfect foresight throughout: in the inflow panel it is the actual inflow, and the
     dashed lines are the forecasts each method made when that day's schedule was fixed.
     The inflow panel shows only the forecast (natural) part: known components such as upstream
     releases are identical in every case, so subtracting them isolates the forecast error.
+    Where the runs are on a river with its storms scaled, `observed` is perfect foresight on the
+    observed river, and its inflow is drawn in grey under theirs.
     """
     perfect = runs["perfect"]
     t = perfect.index
@@ -149,6 +177,8 @@ def plot_hourly(plant, inputs, runs, path):
         ax[0].plot(t, perfect["lmp_da"], color=DARK, lw=1, drawstyle="steps-post")
         ax[0].set_ylabel("Day-ahead\nprice ($/MWh)")
 
+        if observed is not None:
+            ax[1].plot(t, observed["inflow"] - known, color=GRID, lw=1.1, drawstyle="steps-post")
         ax[1].plot(t, perfect["inflow"] - known, color=BLUE, lw=1.3, drawstyle="steps-post")
         for f, h in runs.items():
             if f != "perfect":
@@ -174,11 +204,13 @@ def plot_hourly(plant, inputs, runs, path):
             a.spines[["top", "right"]].set_visible(False)
         fig.align_ylabels(ax)
 
-        handles = [Line2D([], [], color=COLORS[f], lw=1.3) for f in runs] + [
-            Patch(color=SHADE), Line2D([], [], color=GRID, lw=0.8, ls=":"),
-            Line2D([], [], color=GRID, marker="o", ms=3.5, ls="")]
-        labels = [LABELS[f] for f in runs] + ["Rec. release", "Pond band", "Forced deviation"]
-        fig.legend(handles, labels, loc="outside upper center", ncol=len(labels), frameon=False,
+        key = [(Line2D([], [], color=COLORS[f], lw=1.3), LABELS[f]) for f in runs]
+        if observed is not None:
+            key.append((Line2D([], [], color=GRID, lw=1.1), "Inflow as observed"))
+        if (perfect["release_flow"] > 0).any():
+            key.append((Patch(color=SHADE), "Rec. release"))
+        key += [(Line2D([], [], color=GRID, lw=0.8, ls=":"), "Pond band"), (Line2D([], [], color=GRID, marker="o", ms=3.5, ls=""), "Forced deviation")]
+        fig.legend(*zip(*key), loc="outside upper center", ncol=-(-len(key) // 2) if len(key) > 5 else len(key), frameon=False,
                    handlelength=1.4, handletextpad=0.5, columnspacing=1.0)
         fig.savefig(path, dpi=300)
         plt.close(fig)

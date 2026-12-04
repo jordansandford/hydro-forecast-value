@@ -80,6 +80,8 @@ def main():
     ap.add_argument("--by", choices=SETTINGS, help="a setting a sweep's run also varies: a line for each of its values")
     ap.add_argument("--panels", nargs="+", default=[ALL_DAYS], choices=[ALL_DAYS, *{p for s in SWEEP_PERIODS.values() for p in s}],
                     help="with --by, the days each panel shows: all of them, or a period of the split")
+    ap.add_argument("--stacked", action="store_true",
+                    help="a sweep as one panel, the all-days loss stacked by the period it falls in, in a file of its own")
     args = ap.parse_args()
 
     draw, rows_per, ending = FIGURES[args.figure]
@@ -113,7 +115,10 @@ def main():
             plot_sweep_by(cases, plants, inputs, rows, path, RESULTS / f"{name}_segments.csv", own["model"]["storage_days"],
                           args.split, args.by, args.panels)
         else:
-            draw(cases, plants, inputs, rows, path, RESULTS / f"{name}_segments.csv", own["model"]["storage_days"], args.split)
+            if args.stacked:
+                path = path.with_stem(f"{path.stem}_stacked")
+            draw(cases, plants, inputs, rows, path, RESULTS / f"{name}_segments.csv", own["model"]["storage_days"], args.split,
+                 args.stacked)
     else:
         others = [c for c in SETTINGS if c != "forecast"]
         shown = cases.index[(cases[others] == cases[others].iloc[0]).all(axis=1) & (cases["forecast"] != WHOLE_PERIOD)]
@@ -347,14 +352,16 @@ def table_around(cases, plants, inputs, daily, path, own_days):
     print(table["loss_usd"].unstack("day").to_string(float_format=lambda x: f"{x:,.0f}"))
 
 
-def plot_sweep(cases, plants, inputs, daily, path, segments_path, own_days, split):
+def plot_sweep(cases, plants, inputs, daily, path, segments_path, own_days, split, stacked):
     """Persistence loss against pond size, for the cases that share the first one's other settings;
     the run's other settings are left to its tables.
     Left: all days, as a share of perfect-foresight revenue (the period scored as one), with the
     range across water years (each scored at its own μ).
-    Middle: each period of SWEEP_PERIODS[split], as a share of that period's own revenue.
-    Right: the all-days loss again, stacked by the period it falls in.
-    The dotted line is the plant's own pond, of own_days days. The segments table goes to segments_path.
+    Right: each period of SWEEP_PERIODS[split], as a share of that period's own revenue.
+    `stacked` draws one panel in their place: the all-days loss, stacked by the period it falls in.
+    The dotted line is the plant's own pond, of own_days days. The panels start at no loss: what
+    falls below it, a period in which persistence comes out ahead, is not drawn. The segments
+    table goes to segments_path.
     """
     table = segment_losses(cases, plants, inputs, daily)
     table.to_csv(segments_path, index=False)
@@ -365,48 +372,55 @@ def plot_sweep(cases, plants, inputs, daily, path, segments_path, own_days, spli
     years = rows[rows["split"] == "water_year"].pivot(index="storage_days", columns="segment", values="loss_pct")
     by_period = rows[rows["split"] == split]
     own = by_period.pivot(index="storage_days", columns="segment", values="loss_pct")
-    usd = by_period.pivot(index="storage_days", columns="segment", values="loss_usd")
-    part = usd.div(usd.sum(axis=1), axis=0).mul(whole, axis=0)  # each period's part of the all-days loss
 
     with plt.rc_context({"font.size": 8}):
-        fig, ax = plt.subplots(1, 3, figsize=(PAGE_WIDTH[0], 3.1), layout="constrained")
-        ax[0].fill_between(years.index, years.min(axis=1), years.max(axis=1), color=ORANGE, alpha=0.15, lw=0,
-                           label="Range across water years")
-        ax[0].plot(whole, color=ORANGE, lw=2, marker="o", ms=2.5, label="All water years")
-        ax[0].set_title("All days\n(% of perfect-foresight revenue)", loc="left", fontsize=8)
+        fig, ax = plt.subplots(1, 1 if stacked else 2, figsize=(3.6 if stacked else PAGE_WIDTH[0], 3.8), layout="constrained",
+                               squeeze=False)
+        ax = ax[0]
+        if stacked:
+            usd = by_period.pivot(index="storage_days", columns="segment", values="loss_usd")
+            part = usd.div(usd.sum(axis=1), axis=0).mul(whole, axis=0).clip(lower=0)  # each period's part of the all-days loss
+            below = pd.Series(0.0, index=part.index)
+            for period, (label, color) in SWEEP_PERIODS[split].items():
+                ax[0].fill_between(part.index, below, below + part[period], color=color, alpha=0.6, lw=0, label=label)
+                below = below + part[period]
+            ax[0].set_title("All days, by the period the loss falls in\n(% of perfect-foresight revenue)", loc="left", fontsize=8)
+        else:
+            ax[0].fill_between(years.index, years.min(axis=1), years.max(axis=1), color=ORANGE, alpha=0.15, lw=0,
+                               label="Range across water years")
+            ax[0].plot(whole, color=ORANGE, lw=2, marker="o", ms=2.5, label="All water years")
+            ax[0].set_title("All days\n(% of perfect-foresight revenue)", loc="left", fontsize=8)
+            for period, (label, color) in SWEEP_PERIODS[split].items():
+                ax[1].plot(own[period], color=color, lw=1.6, marker="o", ms=2, label=label)
+            ax[1].set_title("Each period\n(% of that period's revenue)", loc="left", fontsize=8)
         ax[0].set_ylabel("Persistence loss (%)")
-
-        below = pd.Series(0.0, index=part.index)
-        for period, (label, color) in SWEEP_PERIODS[split].items():
-            ax[1].plot(own[period], color=color, lw=1.6, marker="o", ms=2, label=label)
-            ax[2].fill_between(part.index, below, below + part[period], color=color, alpha=0.6, lw=0)
-            below = below + part[period]
-        ax[1].set_title("Each period\n(% of that period's revenue)", loc="left", fontsize=8)
-        ax[2].set_title("All days, split by period\n(% of revenue, as on the left)", loc="left", fontsize=8)
-        ax[2].set_ylim(ax[0].get_ylim())  # the same measure as the left panel
-        ax[2].tick_params(labelleft=False)
         handles, labels = zip(*(a.get_legend_handles_labels() for a in ax))
         fig.legend([*sum(handles, []), Line2D([], [], color=DARK, lw=0.8, ls=":")], [*sum(labels, []), "Current pond"],
-                   loc="outside lower center", ncols=3, frameon=False)
+                   loc="outside lower center", ncols=2 if stacked else 3, frameon=False)
 
         pond_axes(ax, whole.index.max(), own_days)
+        for a in ax:
+            a.set_ylim(bottom=0)
         fig.savefig(path, dpi=300)
         plt.close(fig)
 
 
 def pond_axes(ax, largest_days, own_days):
-    """Each of ax as a sweep's panel: pond size across, from none to largest_days, in even steps per
-    factor of ten; a dotted line at the plant's own pond, of own_days days."""
-    ticks = [t for t in (0, 0.1, 1, 10, 100) if t <= largest_days]
+    """Each of ax as a sweep's panel: pond size across, from none to just past largest_days. The
+    axis is even up to 0.02 days, which makes room for a plant with no pond, and from there in
+    even steps per factor of ten, with a gridline at 1, 2 and 5 of each; a dotted line at the
+    plant's own pond, of own_days days."""
+    ticks = [t for t in (0, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100) if t <= largest_days]
     for a in ax:
-        a.set_xscale("symlog", linthresh=0.01, linscale=0.4)  # even steps per factor of ten, with room for zero
+        a.set_xscale("symlog", linthresh=0.02, linscale=0.35)
         a.set_xticks(ticks, [f"{t:g}" for t in ticks])
-        a.set_xlim(0, largest_days)
+        a.tick_params(axis="x", labelsize=7)  # thirteen labels across half a page
+        a.set_xlim(0, 1.15 * largest_days)
         a.minorticks_off()
         a.set_xlabel("Storage (days of mean inflow)")
         a.axvline(own_days, color=DARK, lw=0.8, ls=":")
         a.axhline(0, color=DARK, lw=0.6)
-        a.grid(alpha=0.2)
+        a.grid(alpha=0.25)
         a.spines[["top", "right"]].set_visible(False)
 
 
@@ -415,8 +429,8 @@ def plot_sweep_by(cases, plants, inputs, daily, path, segments_path, own_days, s
     cases that share the first one's other settings. A panel for each of `shown`: ALL_DAYS, or a
     period of SWEEP_PERIODS[split], in the measure and colour plot_sweep gives it. The base-case
     value's line is drawn as plot_sweep draws it; a smaller value's is lighter and a larger one's
-    darker. By forecast, each forecast's loss is a line in that forecast's own colour. The
-    segments table goes to segments_path.
+    darker. By forecast, each forecast's loss is a line in that forecast's own colour. The panels
+    start at no loss, as plot_sweep's do. The segments table goes to segments_path.
     """
     table = segment_losses(cases, plants, inputs, daily)
     table.to_csv(segments_path, index=False)
@@ -436,7 +450,7 @@ def plot_sweep_by(cases, plants, inputs, daily, path, segments_path, own_days, s
         return tuple(c + mix * (end - c) for c in rgb)
 
     with plt.rc_context({"font.size": 8}):
-        fig, ax = plt.subplots(1, len(shown), figsize=(max(3.25, PAGE_WIDTH[0] * len(shown) / 3), 3.3), layout="constrained",
+        fig, ax = plt.subplots(1, len(shown), figsize=(min(PAGE_WIDTH[0], 3.6 * len(shown)), 3.8), layout="constrained",
                                squeeze=False)
         for a, days in zip(ax[0], shown):
             title, color = looks[days]
@@ -449,8 +463,10 @@ def plot_sweep_by(cases, plants, inputs, daily, path, segments_path, own_days, s
         ax[0, 0].set_ylabel("Loss (%)" if by_forecast else "Persistence loss (%)")
         handles, labels = ax[0, 0].get_legend_handles_labels()
         fig.legend([*handles, Line2D([], [], color=DARK, lw=0.8, ls=":")], [*labels, "Current pond"], loc="outside lower center",
-                   ncols=2, frameon=False)
+                   ncols=2 if len(shown) == 1 else 3, frameon=False)
         pond_axes(ax[0], rows["storage_days"].max(), own_days)
+        for a in ax[0]:
+            a.set_ylim(bottom=0)
         fig.savefig(path, dpi=300)
         plt.close(fig)
 

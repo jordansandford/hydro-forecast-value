@@ -9,7 +9,7 @@ import time
 import numpy as np
 import pandas as pd
 
-from hydro.forecasts import nwm_versions, running_errors
+from hydro.forecasts import NWM_FORECASTS, nwm_versions, running_errors
 from hydro.inputs import day_kinds, forecast_columns, storm_windows, water_year
 from hydro.plant import CFS_H_PER_AF
 from hydro.simulate import WHOLE_PERIOD, run_rolling, run_whole_period, water_value
@@ -36,7 +36,7 @@ def case_settings(plant, start, end, forecast, error_scale, window_days, forecas
     chosen = forecast_columns(plant) if forecast_components is None else forecast_components.split("+")
     if set(chosen) - set(names):
         raise ValueError(f"unknown inflow components {sorted(set(chosen) - set(names))}; the plant has {names}")
-    if forecast == "nwm" and (plant["model"]["storm_scale"], plant["model"]["spring_storm_scale"]) != (1, 1):
+    if forecast in NWM_FORECASTS and (plant["model"]["storm_scale"], plant["model"]["spring_storm_scale"]) != (1, 1):
         raise ValueError("NWM forecasts are of the observed river, not of one with its storms scaled")
     return {
         "plant": plant["name"],
@@ -200,7 +200,7 @@ def segment_losses(cases, plants, inputs, daily):
     for every case alike.
     loss_share_pct is the segment's part of its case's loss.
     """
-    with_nwm = (cases["forecast"] == "nwm").any()
+    with_nwm = cases["forecast"].isin(NWM_FORECASTS).any()
     kinds = day_kinds(plants[cases.index[0]], inputs)  # pond size does not enter
     rows = []
     for case, settings, perfect in paired_cases(cases):

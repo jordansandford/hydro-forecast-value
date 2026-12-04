@@ -55,9 +55,9 @@ python -m scripts.run config/wilder.yaml --name midnight --lead-h 0
 python -m scripts.run config/wilder.yaml --name ponds --window-days 30 --storage-days 0.1 0.5 2 10
 python -m scripts.figures config/wilder.yaml sweep --name ponds
 
-# the National Water Model forecast beside the other two; then every case's loss by water year,
-# kind of day, season and model version
-python -m scripts.run config/wilder.yaml --name nwm --forecast perfect persistence nwm
+# the National Water Model forecast beside the other two, as published and shifted to the gauge;
+# then every case's loss by water year, kind of day, season and model version
+python -m scripts.run config/wilder.yaml --name nwm --forecast perfect persistence nwm nwm-shifted
 python -m scripts.figures config/wilder.yaml segments --name nwm
 
 # a storm week with every hour kept; then its figure

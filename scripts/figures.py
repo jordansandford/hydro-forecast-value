@@ -40,8 +40,8 @@ from hydro.simulate import WHOLE_PERIOD, inputs_for_run
 
 BLUE, ORANGE, AQUA, RUST = "#2a78d6", "#eb6834", "#1baf7a", "#a8421a"
 DARK, GRID, SHADE = "#52514e", "#8a8984", "#e6e5e1"
-COLORS = {"perfect": BLUE, "persistence": ORANGE, "nwm": AQUA}
-LABELS = {"perfect": "Perfect / actual", "persistence": "Persistence", "nwm": "NWM"}
+COLORS = {"perfect": BLUE, "persistence": ORANGE, "nwm": AQUA, "nwm-shifted": "#8a5cd0"}
+LABELS = {"perfect": "Perfect / actual", "persistence": "Persistence", "nwm": "NWM", "nwm-shifted": "NWM, shifted to the gauge"}
 ALL_DAYS = "all days"
 # How a line reads in the legend for each setting a sweep can draw lines by.
 BY_LABELS = {"storm_scale": "Storms × {:g}", "spring_storm_scale": "Spring storms × {:g}", "error_scale": "Forecast error × {:g}"}

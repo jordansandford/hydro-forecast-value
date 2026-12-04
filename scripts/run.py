@@ -15,7 +15,7 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 
 import pandas as pd
 
-from hydro.forecasts import FORECASTS, fetch_nwm
+from hydro.forecasts import FORECASTS, NWM_FORECASTS, fetch_nwm
 from hydro.inputs import mean_inflow
 from hydro.plant import load_plant
 from hydro.results import SETTINGS, add_rows, case_settings, loss_vs_perfect, read_cases, run_case
@@ -94,7 +94,7 @@ def main():
     if new:
         inputs = {river: inputs_for_run(load_plant(args.config, None, None, *river), args.start, args.end,
                                         max(args.window_days), max(args.lead_h)) for river in {river for _, _, river in new}}
-        if any(case["forecast"] == "nwm" for _, case, _ in new):  # before the cases start: they only read it
+        if any(case["forecast"] in NWM_FORECASTS for _, case, _ in new):  # before the cases start: they only read it
             fetch_nwm(load_plant(args.config), args.start, args.end, args.lead_h)
         first = int(table.index.max()) + 1 if len(table) else 0
         with ProcessPoolExecutor(max_workers=min(args.workers, len(new))) as pool:

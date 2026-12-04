@@ -193,6 +193,12 @@ def main():
     results += [check("NWM upstream gauge, between 3-hourly leads", inflow_forecast(river, flows, hours[34], 4, "nwm"),
                       [34, 35, 21 * c, 27 * c])]
 
+    # 16b. The same, shifted to the gauge: in the hour before 10:00 NWM has leads 8 to 9 (8 to 9, mean 8.5),
+    #      doubled 17 c, where the gauge read 35 (the arrival of hour 35). Every forecast hour moves by
+    #      35 - 17 c: [34, 35, 35 + 4 c, 35 + 10 c].
+    results += [check("NWM shifted to the latest reading", inflow_forecast(river, flows, hours[34], 4, "nwm-shifted"),
+                      [34, 35, 35 + 4 * c, 35 + 10 * c])]
+
     # 17. Past its last lead a cycle's last value is held: over 5 hours from 10:00, leads 9 to 14 are
     #     9, 12, 15, 18, 18, 18. Where the archive lacks the latest cycle the one before stands in: at
     #     10:00 reach 2 is at leads 15 and 16 of the 00Z cycle, 15.5 and 16.5.

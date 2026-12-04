@@ -8,6 +8,8 @@ Forecast components use the chosen method:
     nwm          NOAA National Water Model medium-range forecast (member 1) at the component's
                  nwm_feature_id, as published: the newest cycle in hand at decision time, scaled
                  by the component's scale (the same k as the observed series), no bias correction
+    nwm-shifted  the same, every hour moved by its gap from the gauge in the latest hour read
+                 (never below zero): NWM's forecast change from the level the operator can see
 
 A gauge lag_h hours upstream has already measured the water that arrives in the first lag_h hours
 of the window, so those hours use actual values and the forecast starts after them.
@@ -29,7 +31,8 @@ from hydro.inputs import forecast_columns
 from hydro.settings import EST, PERSISTENCE_H
 from hydro.sources import nwm
 
-FORECASTS = ("perfect", "persistence", "nwm")
+NWM_FORECASTS = ("nwm", "nwm-shifted")
+FORECASTS = ("perfect", "persistence", *NWM_FORECASTS)
 CFS_PER_CMS = 35.3147
 
 
@@ -67,6 +70,9 @@ def inflow_forecast(plant, inputs, t0, hours, forecast, forecast_h=None, known_h
             ahead = inputs.loc[measured - pd.Timedelta(hours=PERSISTENCE_H): measured - pd.Timedelta(hours=1), name].mean()
         else:
             ahead = c["scale"] * nwm_hourly(c["nwm_feature_id"], t0, covered - read_h)
+            if forecast == "nwm-shifted":
+                gap = inputs.at[measured - pd.Timedelta(hours=1), name] - c["scale"] * nwm_hourly(c["nwm_feature_id"], t0, 1, before_h=1)[0]
+                ahead = np.maximum(ahead + gap, 0.0)
         total[:read_h] += arriving[:read_h]
         if error_scale == 1:
             total[read_h:covered] += ahead
@@ -116,16 +122,16 @@ def nwm_in_hand(feature_id, t0):
     return cycles[i], versions[i], np.flatnonzero(has) + 1, q[i][has]
 
 
-def nwm_hourly(feature_id, t0, hours):
-    """NWM forecast (cfs) for each hour-beginning EST hour of the window starting at t0, from the
-    cycle in hand then.
+def nwm_hourly(feature_id, t0, hours, before_h=0):
+    """NWM forecast (cfs) for each hour-beginning EST hour of the window starting at t0, or
+    before_h hours before it, from the cycle in hand at t0.
 
     NWM streamflow is instantaneous at each valid time, so an hour's value is the mean of the
     values at its start and end; between a cycle's leads the flow runs in a straight line, and
     past its last lead the last value is held.
     """
     cycle, _, leads, q = nwm_in_hand(feature_id, t0)
-    edges = (_utc(t0) - cycle) / pd.Timedelta(hours=1) + np.arange(hours + 1)
+    edges = (_utc(t0) - cycle) / pd.Timedelta(hours=1) - before_h + np.arange(hours + 1)
     if edges[0] < leads[0]:
         raise ValueError(f"NWM cycle {cycle} starts after {t0} (EST)")
     v = np.interp(edges, leads, q)

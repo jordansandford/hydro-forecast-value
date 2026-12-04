@@ -22,6 +22,16 @@
               shortfall from one LP over the whole period
     bias      each forecast's flow for the committed day as a share of what arrived, for each river
               that is forecast
+    releases  what recreational releases cost against how many are owed a year, a missed one
+              counted at its value, for a calendar and for days chosen over the season: by start
+              hour under perfect foresight, and by forecast. With the table it is drawn from
+    release_psi      the two rules for ψ against the number of releases owed: what each costs above
+              the best possible, and what the forecast is worth under each
+    release_tornado  the cost of a release for each case that changes the first release case in
+              one way, one row per setting changed
+    release_sweep    releases against pond size: what owing them adds to the persistence loss with
+              missed releases counted, a line for each way release days are set, and the share
+              of releases delivered
 
 hourly, daily, months and years use only the cases that share the first case's settings (other
 than the forecast).
@@ -40,9 +50,10 @@ from matplotlib.patches import Patch
 from hydro.forecasts import NWM_FORECASTS, day_ahead_share, nwm_versions
 from hydro.inputs import forecast_columns, lone_storm_peaks, mean_inflow, storm_cutoff, storm_days, storms, water_year
 from hydro.plant import load_plant
-from hydro.results import (SETTINGS, daily_adjusted_revenue, loss_by_day, mean_around, paired_cases, read_cases, segment_losses,
-                           storm_losses)
-from hydro.settings import BASE, RESULTS
+from hydro.releases import release_schedule
+from hydro.results import (RELEASE, SETTINGS, daily_adjusted_revenue, loss_by_day, mean_around, paired_cases, read_cases, release_costs,
+                           segment_losses, storm_losses)
+from hydro.settings import BASE, MISSED_RELEASE_USD, RESULTS
 from hydro.simulate import WHOLE_PERIOD, inputs_for_run
 
 BLUE, ORANGE, AQUA, RUST = "#2a78d6", "#eb6834", "#1baf7a", "#a8421a"
@@ -67,6 +78,9 @@ ROWS = {"forecast_components": ("Inflow that is forecast", "{:.0%}"), "lead_h": 
         "known_days": ("Dam releases known", "{} d"), "forecast_days": ("Forecast covers", "{} d"),
         "price_days": ("Prices known", "{} d"), "settlement": ("Settlement", "{}"),
         "window_days": ("Planning window", "{} d"), "mu_scale": ("Water value μ", "× {:g}")}
+# The settings a release tornado shows, top to bottom, each with its row title and how a value of it reads.
+RELEASE_ROWS = {"release_start_h": ("Start", "{:02.0f}:00"), "release_cfs": ("Flow", "{:,.0f} cfs"), "release_length_h": ("Length", "{:.0f} h"),
+                "release_on": ("Day", "{}"), "release_pick": ("Days chosen", "{}"), "forecast": ("Forecast", "{}")}
 TORNADO_SAME = 0.01  # points of loss within which a case counts as leaving the loss where it was
 BIAS_DAYS = 31  # days in the running median of a forecast's share of the flow that arrived
 BIAS_RANGE = (0, 2)  # the shares that figure shows
@@ -87,7 +101,8 @@ def main():
                     help="a sweep as one panel, the all-days loss stacked by the period it falls in, in a file of its own")
     ap.add_argument("--days", nargs=2, metavar=("FIRST", "LAST"),
                     help="the days an hourly figure shows, cut from a longer run, in a file named for the first; all of the run if left out")
-    ap.add_argument("--forecast", nargs="+", choices=LABELS, help="the forecasts an hourly figure shows; all of the run's if left out")
+    ap.add_argument("--forecast", nargs="+", choices=LABELS,
+                    help="the forecasts an hourly or a release figure shows; all of the run's if left out")
     ap.add_argument("--storm-scale", type=float,
                     help="an hourly figure of the run's cases at this storm scale, with the inflow as observed under theirs")
     args = ap.parse_args()
@@ -105,12 +120,18 @@ def main():
     inputs = inputs_for_run(own, cases["start"].min(), cases["end"].max(), cases["window_days"].max(), cases["lead_h"].max())
     path = RESULTS / f"{name}_{args.figure}{ending}"
 
-    if args.figure in ("segments", "storms"):
+    if args.figure.startswith("release") and args.forecast:
+        cases = cases[cases["forecast"].isin(args.forecast)]
+    if args.figure in ("segments", "storms", "releases", "release_psi"):
         draw(cases, plants, inputs, rows, path)
     elif args.figure == "tornado":
         draw([read_cases(RESULTS / f"{n}.csv") for n in args.name], inputs, path)
     elif args.figure == "window":
         draw(cases, path, own["model"]["storage_days"])
+    elif args.figure == "release_sweep":
+        draw(cases, own, path)
+    elif args.figure == "release_tornado":
+        draw(cases, path)
     elif args.figure == "bias":
         draw(own, inputs, cases, path)
     elif args.figure == "around":
@@ -675,12 +696,275 @@ def plot_tornado(runs, inputs, path):
         plt.close(fig)
 
 
+def release_design(case):
+    """How a case's release days read: the days of a calendar, or the number chosen and over what."""
+    if not case["release_pick"]:
+        return " + ".join(day.capitalize() for day in case["release_on"].split("+"))
+    weeks = case["release_period_weeks"]
+    return f"{case['release_pick']} a " + ("season" if not weeks else "week" if weeks == 1 else f"{weeks} weeks")
+
+
+def hindsight_frontier(alike, plants, inputs, daily, base, days_of_week):
+    """Mean cost a year ($) of the N cheapest release days of each season, for N from 1 up, among
+    the given days of the week: what choosing days could reach with every cost known. A day's cost
+    is the revenue the base's calendar on that day of the week alone gives up within three days of
+    it, under the base's forecast. None where `alike`, the cases that share the base's other
+    settings, lack one of those calendars or the case with no releases."""
+    like_base = (alike[["forecast", "release_pick", "release_cfs", "release_start_h", "release_length_h"]]
+                 == base[["forecast", "release_pick", "release_cfs", "release_start_h", "release_length_h"]]).all(axis=1)
+    calendars = alike[like_base].set_index("release_on")["case"]
+    none = alike[(alike["forecast"] == base["forecast"]) & (alike["release_on"] == "none")]
+    if none.empty or any(day not in calendars.index for day in days_of_week):
+        return None
+    plant = plants[base.name]
+    earned = daily_adjusted_revenue(plant, inputs, daily.loc[none.index[0]])
+    hours = pd.date_range(earned.index[0], earned.index[-1] + pd.Timedelta(hours=23), freq="h")
+    costs = []
+    for day in days_of_week:
+        given_up = (earned - daily_adjusted_revenue(plant, inputs, daily.loc[calendars[day]])).rolling(7, center=True, min_periods=1).sum()
+        on = release_schedule(plant, hours, [day], 1.0, 0, 1)
+        costs.append(given_up[on.index[on > 0].normalize()])
+    costs = pd.concat(costs)
+    by_season = [season.sort_values().cumsum().to_numpy() for _, season in costs.groupby(costs.index.year)]
+    whole = [season for season in by_season if len(season) >= 0.9 * max(map(len, by_season))]  # not the seasons the run cuts short
+    return np.mean([season[:min(map(len, whole))] for season in whole], axis=0)
+
+
+def release_cases(cases):
+    """A run's cases as the release figures read them: with release_costs, the cost with each
+    release missed counted at its value (cost_usd), and the years they cover. The base is the first
+    case with releases under perfect foresight, and `alike` the cases that share its settings but
+    for their releases and their forecast.
+
+    Outputs: (alike, the base's row, years)
+    """
+    table = release_costs(cases)
+    table["cost_usd"] = table["release_cost_usd"] + MISSED_RELEASE_USD * table["releases_missed"]
+    base = table[(table["release_on"] != "none") & (table["forecast"] == "perfect")].iloc[0]
+    held = [c for c in SETTINGS if c not in RELEASE and c != "forecast"]
+    alike = table[(table[held] == base[held]).all(axis=1) & (table["release_on"] != "none")]
+    return alike.assign(case=alike.index), base, base["solves"] / 365.25
+
+
+def plot_releases(cases, plants, inputs, daily, path):
+    """What releases cost a year, at the base's start hour. Left, under perfect foresight, against
+    how many are owed: a calendar that adds days of the week, days chosen over the season, and
+    the cheapest days with the whole season known (hindsight_frontier). Right, at the base's
+    number owed: the calendar, one a week with the day chosen, and that many chosen over the
+    season, a bar for each forecast, with its missed releases at MISSED_RELEASE_USD on top. The
+    table of release_costs for every release case is written beside the figure, and the
+    hindsight costs beside that."""
+    alike, base, years = release_cases(cases)
+    alike.drop(columns="case").to_csv(path.with_suffix(".csv"))
+    plain = (alike[["release_cfs", "release_length_h"]] == base[["release_cfs", "release_length_h"]]).all(axis=1)
+    usual = alike["release_psi"].isin([BASE["release_psi"], "none"]) & alike["release_notice_days"].isin([BASE["release_notice_days"], 0])
+    shown = alike[plain & usual]
+    season = shown[(shown["release_pick"] > 0) & (shown["release_period_weeks"] == 0)]
+    among = season["release_on"].mode()[0] if len(season) else base["release_on"]
+    adds_days = np.array([base["release_on"] in d.split("+") and set(d.split("+")) <= set(among.split("+")) for d in shown["release_on"]])
+    designs = {"A calendar": shown[(shown["release_pick"] == 0) & adds_days],
+               "Days chosen over the season": season[season["release_on"] == among]}
+    weekly = shown[(shown["release_pick"] > 0) & (shown["release_period_weeks"] == 1) & (shown["release_on"] == among)]
+    frontier = hindsight_frontier(release_costs(cases).assign(case=cases.index), plants, inputs, daily, base, among.split("+"))
+    if frontier is not None:
+        pd.Series(frontier, index=pd.RangeIndex(1, len(frontier) + 1, name="releases_a_year"), name="cost_usd_a_year").to_csv(
+            path.with_name(f"{path.stem}_hindsight.csv"))
+
+    def line(ax, cases, origin, **look):
+        cases = cases.sort_values("releases_owed")
+        ax.plot([*([0] if origin else []), *cases["releases_owed"] / years], [*([0] if origin else []), *cases["cost_usd"] / years / 1e3],
+                marker="o", ms=3, lw=1.6, **look)
+
+    usual = {design: of[of["release_start_h"] == base["release_start_h"]] for design, of in designs.items()}
+    weekly = weekly[weekly["release_start_h"] == base["release_start_h"]]
+    chosen = usual["Days chosen over the season"]
+    as_many = chosen[chosen["release_pick"] == chosen["release_pick"].iloc[(chosen["releases_owed"] - base["releases_owed"]).abs().argmin()]]
+    groups = {"A calendar": alike[(alike[RELEASE] == base[RELEASE]).all(axis=1)], "One a week,\nthe day chosen": weekly,
+              "Chosen over\nthe season": as_many}
+    forecasts = [f for f in LABELS if f in set(shown["forecast"])]
+
+    with plt.rc_context({"font.size": 8}):
+        fig, (left, right) = plt.subplots(1, 2, figsize=(PAGE_WIDTH[0], 3.6), layout="constrained", sharey=True)
+        for (design, of), style in zip(usual.items(), ["-", "--"]):
+            line(left, of[of["forecast"] == "perfect"], design == "A calendar", color=BLUE, ls=style, label=design)
+        if frontier is not None:
+            left.plot(range(1, len(frontier) + 1), frontier / 1e3, color=DARK, lw=1, ls=":", label="Best possible, the season known")
+        left.set_title("Against the number owed, under perfect foresight", loc="left", fontsize=8)
+        left.set_xlabel("Releases owed a year")
+        left.set_xlim(0)
+        left.set_ylim(0)
+        left.set_ylabel("Cost ($ thousand a year)")
+        left.legend(frameon=False, loc="upper left", fontsize=7, handlelength=2.4, borderaxespad=0.2)
+
+        width = 0.8 / len(forecasts)
+        for i, forecast in enumerate(forecasts):
+            of = [group[group["forecast"] == forecast] for group in groups.values()]
+            at = [g + (i - (len(forecasts) - 1) / 2) * width for g, cases in enumerate(of) if len(cases)]
+            paid = np.array([cases["release_cost_usd"].iloc[0] for cases in of if len(cases)]) / years / 1e3
+            missed = np.array([MISSED_RELEASE_USD * cases["releases_missed"].iloc[0] for cases in of if len(cases)]) / years / 1e3
+            right.bar(at, paid, 0.9 * width, color=COLORS[forecast], label=LABELS[forecast].split(" /")[0])
+            right.bar(at, missed, 0.9 * width, bottom=paid, color=COLORS[forecast], alpha=0.4)
+        right.set_xticks(range(len(groups)), list(groups))
+        right.tick_params(axis="x", length=0)
+        right.set_title(f"By forecast, {as_many['releases_owed'].iloc[0] / years:.0f} releases owed a year", loc="left", fontsize=8)
+        handles, labels = right.get_legend_handles_labels()
+        right.legend([*handles, Patch(color=DARK, alpha=0.4)], [*labels, f"Releases missed, at ${MISSED_RELEASE_USD:,} each"], frameon=False,
+                     loc="upper right", fontsize=7, borderaxespad=0.2)
+        for a in (left, right):
+            a.grid(axis="y", alpha=0.25)
+            a.spines[["top", "right"]].set_visible(False)
+        left.grid(axis="x", alpha=0.25)
+        fig.savefig(path, dpi=300)
+        plt.close(fig)
+
+
+def plot_release_psi(cases, plants, inputs, daily, path):
+    """The two rules for ψ against the number of releases owed a year, for days chosen over the
+    season at the base's flow, start, length and notice. Left: what the rule costs, its cost
+    under perfect foresight above that of the cheapest days with the season known
+    (hindsight_frontier). Right: what the result leans on the rule, the cost under persistence
+    above that under perfect foresight, with a band of its standard error across the seasons
+    the run holds from their start."""
+    alike, base, years = release_cases(cases)
+    same = ["release_cfs", "release_start_h", "release_length_h"]
+    season = alike[(alike[same] == base[same]).all(axis=1) & (alike["release_pick"] > 0) & (alike["release_period_weeks"] == 0)
+                   & (alike["release_notice_days"] == BASE["release_notice_days"])]
+    among = season["release_on"].mode()[0]
+    season = season[season["release_on"] == among]
+    table = release_costs(cases).assign(case=cases.index)
+    frontier = hindsight_frontier(table, plants, inputs, daily, base, among.split("+"))
+    best = pd.Series(frontier, index=range(1, len(frontier) + 1))
+    first_season = pd.Timestamp(f"{pd.Timestamp(base['start']).year}-{plants[base.name]['recreation']['season'][0]}")
+
+    def by_season(case):  # storage-adjusted revenue in each season the run holds from its start
+        earned = daily_adjusted_revenue(plants[case], inputs, daily.loc[case])
+        earned = earned[earned.index.year > first_season.year - (pd.Timestamp(base["start"]) <= first_season)]
+        return earned.groupby(earned.index.year).sum()
+
+    held = [c for c in SETTINGS if c not in RELEASE and c != "forecast"]
+    none = {f: by_season(table[(table[held] == base[held]).all(axis=1) & (table["release_on"] == "none") & (table["forecast"] == f)].index[0])
+            for f in ("perfect", "persistence")}
+    picks = sorted(season["release_pick"].unique())
+    owed = season.groupby("release_pick")["releases_owed"].first() / years
+    looks = {"ratio": ("Ratio", BLUE), "mean": ("Mean", ORANGE)}
+
+    with plt.rc_context({"font.size": 8}):
+        fig, (left, right) = plt.subplots(1, 2, figsize=(PAGE_WIDTH[0], 3.6), layout="constrained", sharey=True)
+        for rule, (label, color) in looks.items():
+            of = season[season["release_psi"] == rule].set_index(["release_pick", "forecast"])
+            if of.empty:
+                continue
+            cost = {f: {n: none[f] - by_season(of.at[(n, f), "case"]) for n in picks if (n, f) in of.index} for f in ("perfect", "persistence")}
+            shown = [n for n in picks if n in cost["perfect"] and n in cost["persistence"]]
+            left.plot(owed[shown], [(cost["perfect"][n].mean() - best[n]) / 1e3 for n in shown], color=color, lw=1.6, marker="o", ms=3, label=label)
+            worth = pd.DataFrame({n: (cost["persistence"][n] - cost["perfect"][n]) / 1e3 for n in shown})
+            error = worth.std() / np.sqrt(len(worth))
+            right.fill_between(owed[shown], worth.mean() - error, worth.mean() + error, color=color, alpha=0.2, lw=0)
+            right.plot(owed[shown], worth.mean(), color=color, lw=1.6, marker="o", ms=3)
+        left.set_title("Perfect foresight above the cheapest days,\nthe season known", loc="left", fontsize=8)
+        right.set_title("Persistence above perfect foresight", loc="left", fontsize=8)
+        left.set_ylabel("$ thousand a year")
+        for a in (left, right):
+            a.axhline(0, color=DARK, lw=0.6)
+            a.set_xlabel("Releases owed a year")
+            a.set_xlim(0)
+            a.grid(alpha=0.25)
+            a.spines[["top", "right"]].set_visible(False)
+        handles, labels = left.get_legend_handles_labels()
+        fig.legend([*handles, Patch(color=GRID, alpha=0.3, lw=0)], [*labels, "± a standard error across seasons"], loc="outside lower center", ncols=3,
+                   frameon=False, title="ψ, the value of a release made now")
+        fig.savefig(path, dpi=300)
+        plt.close(fig)
+
+
+def plot_release_tornado(cases, path):
+    """The cost of one release delivered for each case that changes the base (release_cases) in
+    one of RELEASE_ROWS, one row per setting (draw_tornado). Days chosen are one a week and the
+    season's usual number in the run, among the days most often chosen from, at the base case's
+    notice and ψ."""
+    alike, base, _ = release_cases(cases)
+    chosen = alike[(alike["release_pick"] > 0) & (alike["release_psi"] == BASE["release_psi"])
+                   & (alike["release_notice_days"] == BASE["release_notice_days"]) & alike["release_period_weeks"].isin([0, 1])]
+    among = chosen["release_on"].mode()[0] if len(chosen) else base["release_on"]
+    chosen = chosen[chosen["release_pick"].isin([1, chosen.loc[chosen["release_period_weeks"] == 0, "release_pick"].mode().get(0, 1)])]
+    bars = []
+    for case, settings in alike.drop(index=base.name).iterrows():
+        changed = [c for c in RELEASE_ROWS if settings[c] != base[c] and not (c == "release_on" and settings["release_pick"])]
+        if len(changed) != 1 or (settings["release_pick"] and (case not in chosen.index or settings["release_on"] != among)):
+            continue
+        row = changed[0]
+        label = (release_design(settings) if row in ("release_on", "release_pick")
+                 else LABELS[settings[row]].split(" /")[0] if row == "forecast" else RELEASE_ROWS[row][1].format(settings[row]))
+        bars.append({"case": case, "row": row, "label": label})
+    bars = pd.DataFrame(bars).set_index("case")
+    order = [c for c in reversed(RELEASE_ROWS) if (bars["row"] == c).any()]
+    reads = {"release_on": release_design(base), "release_pick": "none", "forecast": LABELS[base["forecast"]].split(" /")[0].lower()}
+    each = alike.loc[[base.name, *bars.index], "release_usd_each"]
+
+    with plt.rc_context({"font.size": 8}):
+        fig, ax = plt.subplots(figsize=(PAGE_WIDTH[0], 0.7 + 0.36 * len(order)), layout="constrained")
+        draw_tornado(ax, alike["release_usd_each"], base.name, bars, order)
+        ax.set_yticks(range(len(order)), [f"{RELEASE_ROWS[c][0]} ({reads[c] if c in reads else RELEASE_ROWS[c][1].format(base[c])})" for c in order])
+        room = 0.35 * (each.max() - each.min())  # for the labels at the bar ends
+        ax.set_xlim(each.min() - room, each.max() + room)
+        ax.set_xticks([tick for tick in ax.get_xticks() if 0 <= tick <= each.max() + room])
+        ax.set_title(f"A release on the base calendar: ${base['release_usd_each']:,.0f}", loc="left", fontsize=8)
+        ax.set_xlabel("Cost of a release delivered ($)")
+        fig.savefig(path, dpi=300)
+        plt.close(fig)
+
+
+def plot_release_sweep(cases, plant, path):
+    """Releases against pond size, for the cases with the first release case's flow, start and
+    length and the base case's notice and ψ, and the ways of setting release days that are run at
+    every pond size. Left: what owing releases adds to the persistence loss, a release missed
+    beyond perfect foresight's counted at MISSED_RELEASE_USD. Right: the share of the releases
+    owed that are delivered in full, by forecast. A line style for each way; a dashed line at the
+    pond that holds one release."""
+    table = release_costs(cases)
+    first = table[table["release_on"] != "none"].iloc[0]
+    same = ["release_cfs", "release_start_h", "release_length_h"]
+    plain = table[same].isin([0]).all(axis=1) | ((table[same] == first[same]).all(axis=1) & table["release_psi"].isin([BASE["release_psi"], "none"])
+                                                 & table["release_notice_days"].isin([BASE["release_notice_days"], 0]))
+    table = table[plain].assign(design=lambda t: [("No releases" if c["release_on"] == "none" else release_design(c)) for _, c in t.iterrows()])
+    table["delivered_pct"] = 100 * table["releases_delivered"] / table["releases_owed"]
+    ponds = table.groupby("design")["storage_days"].nunique()
+    designs = [d for d in dict.fromkeys(table["design"]) if ponds[d] == ponds.max() and d != "No releases"]
+    years = first["solves"] / 365.25
+    persistence = table[table["forecast"] == "persistence"].set_index(["design", "storage_days"])
+    lost = (persistence["loss_usd"] + persistence["missed_usd"]).unstack("design")
+    one_release = first["release_cfs"] * first["release_length_h"] / (24 * plant["model"]["mean_inflow_cfs"])
+
+    with plt.rc_context({"font.size": 8}):
+        fig, (left, right) = plt.subplots(1, 2, figsize=(PAGE_WIDTH[0], 3.8), layout="constrained")
+        for design, style in zip(designs, ["-", "--", ":"]):
+            left.plot((lost[design] - lost["No releases"]).dropna() / years / 1e3, color=ORANGE, ls=style, lw=1.6, marker="o", ms=2, label=design)
+        left.set_title(f"Added to the persistence loss by owing releases,\na missed release at ${MISSED_RELEASE_USD:,}", loc="left", fontsize=8)
+        left.set_ylabel("$ thousand a year")
+        for forecast in [f for f in LABELS if f in set(table["forecast"])]:
+            for design, style in zip(designs, ["-", "--", ":"]):
+                delivered = table[(table["forecast"] == forecast) & (table["design"] == design)].set_index("storage_days")["delivered_pct"].sort_index()
+                right.plot(delivered, color=COLORS[forecast], ls=style, lw=1.6, marker="o", ms=2, label=f"{LABELS[forecast].split(' /')[0]}: {design}")
+        right.set_title("Releases delivered in full\n(% of those owed)", loc="left", fontsize=8)
+        right.set_ylim(0, 102)
+        pond_axes((left, right), table["storage_days"].max(), plant["model"]["storage_days"])
+        for a in (left, right):
+            a.axvline(one_release, color=DARK, lw=0.8, ls="--")
+        handles, labels = right.get_legend_handles_labels()
+        fig.legend([*handles, Line2D([], [], color=DARK, lw=0.8, ls=":"), Line2D([], [], color=DARK, lw=0.8, ls="--")],
+                   [*labels, "Current pond", "A pond that holds one release"], loc="outside lower center", ncols=3, frameon=False, fontsize=7)
+        fig.savefig(path, dpi=300)
+        plt.close(fig)
+
+
 FIGURES = {"hourly": (plot_hourly, "hourly", ".png"), "daily": (plot_daily, "daily", ".png"),
            "months": (plot_months, "daily", ".png"),
            "years": (table_years, "daily", ".csv"), "segments": (table_segments, "daily", ".csv"),
            "storms": (table_storms, "daily", ".csv"), "around": (table_around, "daily", ".csv"),
            "sweep": (plot_sweep, "daily", ".png"), "tornado": (plot_tornado, "daily", ".png"),
-           "window": (plot_window, "daily", ".png"), "bias": (plot_bias, "daily", ".png")}
+           "window": (plot_window, "daily", ".png"), "bias": (plot_bias, "daily", ".png"),
+           "releases": (plot_releases, "daily", ".png"), "release_tornado": (plot_release_tornado, "daily", ".png"),
+           "release_sweep": (plot_release_sweep, "daily", ".png"), "release_psi": (plot_release_psi, "daily", ".png")}
 
 
 if __name__ == "__main__":

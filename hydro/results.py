@@ -24,6 +24,7 @@ SETTINGS = ["plant", "start", "end", "forecast", "error_scale", "window_days", "
 # What a case shares with the perfect-foresight case it is measured against: every setting but its
 # forecast and that forecast's error.
 SHARED = [c for c in SETTINGS if c not in ("forecast", "error_scale")]
+RELEASE = [c for c in SETTINGS if c.startswith("release_")]  # the settings that describe a case's releases
 DAYS_OF_WEEK = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 SEASONS = dict(zip([12, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], ["Dec-Feb"] * 3 + ["Mar-May"] * 3 + ["Jun-Aug"] * 3 + ["Sep-Nov"] * 3))
 
@@ -163,6 +164,19 @@ def loss_vs_perfect(table):
     out["loss_usd"] = reference - out["adj_revenue"]
     out["loss_pct"] = 100 * out["loss_usd"] / reference
     out["missed_usd"] = MISSED_RELEASE_USD * (out["releases_missed"] - perfect["releases_missed"].reindex(paired).to_numpy())
+    return out
+
+
+def release_costs(table):
+    """Add what each case's releases cost. release_cost_usd: the storage-adjusted revenue of the
+    case with no releases that shares its other settings, less its own (NaN where there is none).
+    releases_delivered: those owed and not missed. release_usd_each: the cost over them."""
+    others = [c for c in SETTINGS if c not in RELEASE]
+    none = table[table["release_on"] == "none"].set_index(others)["adj_revenue"]
+    out = table.copy()
+    out["release_cost_usd"] = none.reindex(pd.MultiIndex.from_frame(out[others])).to_numpy() - out["adj_revenue"]
+    out["releases_delivered"] = out["releases_owed"] - out["releases_missed"]
+    out["release_usd_each"] = out["release_cost_usd"] / out["releases_delivered"].where(out["releases_delivered"] > 0)
     return out
 
 

@@ -83,7 +83,8 @@ def release_costs(plant, inputs, release_flow, release_days, solver="highs"):
     for day in release_days:
         t0 = day - pd.Timedelta(days=RELEASE_COST_DAYS_AROUND)
         window = inputs.loc[t0: t0 + pd.Timedelta(hours=H - 1)]
-        if len(window) < H or window[["lmp_da", "inflow"]].isna().any().any():
+        priced = t0 - pd.Timedelta(days=MU_LOOKBACK_DAYS) >= inputs.index[0]  # the plan's water value has its year of prices
+        if not priced or len(window) < H or window[["lmp_da", "inflow"]].isna().any().any():
             continue
         release = release_flow.loc[window.index].where(window.index.normalize() == day, 0.0).to_numpy()
         plans = []

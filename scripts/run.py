@@ -38,6 +38,10 @@ def main():
                     help="hour of the day (EST) a release starts; the plant's own if left out")
     ap.add_argument("--release-length-h", nargs="+", type=int, default=[BASE["release_length_h"]],
                     help="hours a release lasts; the plant's own if left out")
+    ap.add_argument("--release-pick", nargs="+", type=int, default=[BASE["release_pick"]],
+                    help="releases a week owes among its --release-on days, chosen by each plan; every one if left out")
+    ap.add_argument("--release-notice-days", nargs="+", type=int, default=[BASE["release_notice_days"]],
+                    help="days before a chosen release day's schedule is fixed that it is announced")
     ap.add_argument("--error-scale", nargs="+", type=float, default=[BASE["error_scale"]],
                     help="multiplies each forecast's error: 1 is the forecast as made, 0 perfect foresight")
     ap.add_argument("--window-days", nargs="+", type=int, default=[BASE["window_days"]])
@@ -87,12 +91,13 @@ def main():
         for (settlement, lead_h, release, window_days, forecast_days, known_days, price_days, components, mu_scale,
              forecast, error_scale) in itertools.product(
                 args.settlement, args.lead_h,
-                itertools.product(args.release_on, args.release_cfs, args.release_start_h, args.release_length_h),
+                itertools.product(args.release_on, args.release_cfs, args.release_start_h, args.release_length_h,
+                                  args.release_pick, args.release_notice_days),
                 args.window_days, args.forecast_days, args.known_days,
                 args.price_days, args.forecast_components, args.mu_scale, args.forecast, args.error_scale):
             case = case_settings(plant, args.start, args.end, forecast, error_scale, window_days, forecast_days, known_days,
                                  price_days, components, *release, mu_scale, lead_h, settlement)
-            if tuple(case.values()) not in held:  # two flag values can name one case (components in another order, any error scale of perfect foresight, any release flow with no releases)
+            if tuple(case.values()) not in held:  # two flag values can name one case (components in another order, any error scale of perfect foresight, any release flow with no releases, any notice with no day to choose)
                 held.add(tuple(case.values()))
                 new.append((plant, case, river))
     print(f"\t{len(new)} cases to simulate, {len(held) - len(new)} already in {paths['cases'].name}", flush=True)

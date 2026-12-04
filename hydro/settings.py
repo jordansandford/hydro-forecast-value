@@ -16,6 +16,8 @@ BASE = {
     "release_cfs": None,                     # flow a release holds; None is the plant's own
     "release_start_h": None,                 # hour of the day (EST) a release starts; None is the plant's own
     "release_length_h": None,                # hours a release lasts; None is the plant's own
+    "release_pick": None,                    # releases a week owes among its release_on days, chosen by the plan; None is every one
+    "release_notice_days": 3,                # days before a chosen release day's schedule is fixed that it is announced
     "error_scale": 1.0,                      # multiplies a forecast's error: a plan sees actual + this × (forecast − actual)
     "window_days": 7,                        # days each daily solve plans
     "forecast_days": 7,                      # days of the window the forecast covers

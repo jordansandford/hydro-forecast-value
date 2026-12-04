@@ -11,8 +11,8 @@ from hydro import forecasts
 from hydro.forecasts import CFS_PER_CMS, inflow_forecast, nwm_hourly
 from hydro.inputs import seasonal_mean
 from hydro.model import solve_window
-from hydro.simulate import (plan_window, planning_prices, projected_start, realize_day, release_schedule,
-                            two_settlement_revenue)
+from hydro.simulate import (owed_releases, plan_window, planning_prices, projected_start, realize_day,
+                            release_schedule, two_settlement_revenue)
 
 
 def tiny_plant(**overrides):
@@ -79,16 +79,52 @@ def main():
     #     hour of each day needs 8. The second day's release gives way; the first is held and the
     #     remaining 2 go to the $20 hour. The ramp link (limit 5, from a turbine flow of 4) is kept.
     prices, release = np.r_[10, 20, np.full(46, 1.0)], np.r_[4, np.zeros(23), 4, np.zeros(23)]
-    plan, ramp_waived, planned = plan_window(tiny_plant(f_ramp=5), prices, np.zeros(48), 6, 0, release, prev_q=4)
-    results += [check("hierarchy release held", planned[[0, 24]], [4, 0]), check("hierarchy q", plan["q"][:2], [4, 2]),
+    both = {0: 1, 1: 1}
+    plan, ramp_waived = plan_window(tiny_plant(f_ramp=5), prices, np.zeros(48), 6, 0, release, both, [], prev_q=4)
+    results += [check("hierarchy release held", [plan["z"][0], plan["z"][1]], [1, 0]), check("hierarchy q", plan["q"][:2], [4, 2]),
                 check("hierarchy ramp link kept", int(ramp_waived), 0)]
 
     # 6d. The same with the turbines at 5 in the hour before and a ramp limit of 1: stepping down 4, 3, 2, 1
     #     needs 10 units, so the link is waived (the release can then be spilled), and the first day's
     #     release is still held: the ramp gives way before a release does.
-    plan, ramp_waived, planned = plan_window(tiny_plant(f_ramp=1), prices, np.zeros(48), 6, 0, release, prev_q=5)
-    results += [check("hierarchy ramp link waived", int(ramp_waived), 1), check("hierarchy release still held", planned[[0, 24]], [4, 0]),
+    plan, ramp_waived = plan_window(tiny_plant(f_ramp=1), prices, np.zeros(48), 6, 0, release, both, [], prev_q=5)
+    results += [check("hierarchy ramp link waived", int(ramp_waived), 1),
+                check("hierarchy release still held", [plan["z"][0], plan["z"][1]], [1, 0]),
                 check("hierarchy release met", plan["q"][0] + plan["s"][0], 4)]
+
+    # 6e. A release day to choose: the two days owe one release between them, and the release hour is
+    #     worth $1 on the first day and $15 on the second; the $20 hour is the first day's second.
+    #     On the first day: 4 × 1 + 2 × 20 = 44. On the second: 4 × 15 + 2 × 20 = 100, so it is chosen.
+    prices = np.r_[1, 20, np.full(22, 1.0), 15, np.full(23, 1.0)]
+    r = solve_window(tiny_plant(), prices, np.zeros(48), 6, 0, release, announced={}, owed=[([0, 1], 1, 0)])
+    results += [check("chosen release day", [r["z"][0], r["z"][1]], [0, 1]), check("chosen release obj", r["obj"], 100),
+                check("chosen release q", r["q"][[1, 24]], [2, 4])]
+
+    # 6f. The same with the first day's release already announced: 44. And with one more release day in
+    #     the week after the window, which can hold the release: none is made now, and the water is
+    #     sold at $20 and $15, 5 × 20 + 1 × 15 = 115.
+    r = solve_window(tiny_plant(), prices, np.zeros(48), 6, 0, release, announced={0: 1, 1: 0})
+    results += [check("announced release obj", r["obj"], 44)]
+    r = solve_window(tiny_plant(), prices, np.zeros(48), 6, 0, release, announced={}, owed=[([0, 1], 1, 1)])
+    results += [check("release left for later", [r["z"][0], r["z"][1]], [0, 0]), check("release left for later obj", r["obj"], 115)]
+
+    # 6g. Rule hierarchy with both days' releases owed and neither announced: 8 units are needed and 6
+    #     are there, so what is owed on open days gives way, and the plan is free to make none.
+    plan, _ = plan_window(tiny_plant(), prices, np.zeros(48), 6, 0, release, {}, [([0, 1], 2, 0)], prev_q=None)
+    results += [check("hierarchy owed release gives way obj", plan["obj"], 115)]
+
+    # 6h. What weeks owe, one release each among Saturday and Sunday (8 and 9 June 2024, then 15 and 16).
+    #     A window of Monday 3 to Sunday 9 with nothing announced: days 5 and 6 are open and owe 1.
+    #     A window of Sunday 9 to Saturday 15, Saturday the 8th announced but not delivered: Sunday
+    #     makes it up (announced 1); the next week has Saturday here and Sunday after, so owes (1, 1).
+    #     The same with the 8th delivered: Sunday has no release.
+    weekend = pd.DatetimeIndex(["2024-06-08", "2024-06-09", "2024-06-15", "2024-06-16"])
+    z, owed = owed_releases(pd.date_range("2024-06-03", periods=7), weekend, {}, set(), 1)
+    results += [check("owed, week open: none announced", len(z), 0), check("owed, week open", [*owed[0][0], *owed[0][1:]], [5, 6, 1, 0])]
+    z, owed = owed_releases(pd.date_range("2024-06-09", periods=7), weekend, {weekend[0]: 1}, set(), 1)
+    results += [check("owed, make-up", z[0], 1), check("owed, next week", [*owed[0][0], *owed[0][1:]], [6, 1, 1])]
+    z, owed = owed_releases(pd.date_range("2024-06-09", periods=7), weekend, {weekend[0]: 1}, {weekend[0]}, 1)
+    results += [check("owed, delivered", z[0], 0)]
 
     # 7. Water balance holds in every hour of a solve.
     r = solve_window(tiny_plant(), [10, 20], [3, 1], v0=5, mu=12)

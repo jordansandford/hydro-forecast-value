@@ -61,8 +61,11 @@ python -m scripts.run config/wilder.yaml --name nwm --forecast perfect persisten
 python -m scripts.figures config/wilder.yaml segments --name nwm
 
 # recreational releases on Saturdays of the plant's release season, beside none: the difference in
-# revenue is what the releases cost
+# revenue is what the releases cost. Then one release a week on Saturday or Sunday, the day chosen
+# by each plan and announced three days ahead
 python -m scripts.run config/wilder.yaml --name releases --release-on none saturday
+python -m scripts.run config/wilder.yaml --name releases --release-on saturday+sunday --release-pick 1 \
+    --release-notice-days 3
 
 # a storm week with every hour kept; then its figure
 python -m scripts.run config/wilder.yaml --start 2025-10-30 --end 2025-11-05 \

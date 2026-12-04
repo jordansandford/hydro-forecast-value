@@ -17,6 +17,8 @@
     tornado   loss for each case of the run that changes its first case, one row per setting changed
     window    what a planning window costs against pond size, a line per window: rolling perfect
               foresight's shortfall from one LP over the whole period, and the persistence loss
+    bias      NWM's flow over the gauge's when each day's schedule was fixed, at each reach (a run
+              with an NWM case)
 
 hourly, daily, months and years use only the cases that share the first case's settings (other
 than the forecast).
@@ -27,10 +29,12 @@ import argparse
 import matplotlib.colors as mcolors
 import matplotlib.dates as mdates
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 
+from hydro.forecasts import NWM_FORECASTS, nwm_over_gauge, nwm_versions
 from hydro.inputs import forecast_columns, lone_storm_peaks, mean_inflow, storm_cutoff, storm_days, storms, water_year
 from hydro.plant import load_plant
 from hydro.results import (SETTINGS, daily_adjusted_revenue, loss_by_day, mean_around, paired_cases, read_cases, segment_losses,
@@ -61,6 +65,8 @@ ROWS = {"forecast_components": ("Inflow that is forecast", "{:.0%}"), "lead_h": 
         "price_days": ("Prices known", "{} d"), "settlement": ("Settlement", "{}"),
         "window_days": ("Planning window", "{} d"), "mu_scale": ("Water value μ", "× {:g}")}
 TORNADO_SAME = 0.01  # points of loss within which a case counts as leaving the loss where it was
+BIAS_DAYS = 31  # days in the running median of NWM's flow over the gauge's
+BIAS_RANGE = (0.25, 2)  # the shares of the gauge's flow that figure shows
 PAGE_WIDTH = (6.5, 5.0)  # inches: full text width of the report; vertical space is the constraint
 
 
@@ -95,6 +101,8 @@ def main():
         draw([read_cases(RESULTS / f"{n}.csv") for n in args.name], inputs, path)
     elif args.figure == "window":
         draw(cases, path, own["model"]["storage_days"])
+    elif args.figure == "bias":
+        draw(own, inputs, cases, path)
     elif args.figure == "around":
         draw(cases, plants, inputs, rows, path, own["model"]["storage_days"])
     elif args.figure == "sweep":
@@ -407,7 +415,8 @@ def plot_sweep_by(cases, plants, inputs, daily, path, segments_path, own_days, s
     cases that share the first one's other settings. A panel for each of `shown`: ALL_DAYS, or a
     period of SWEEP_PERIODS[split], in the measure and colour plot_sweep gives it. The base-case
     value's line is drawn as plot_sweep draws it; a smaller value's is lighter and a larger one's
-    darker. The segments table goes to segments_path.
+    darker. By forecast, each forecast's loss is a line in that forecast's own colour. The
+    segments table goes to segments_path.
     """
     table = segment_losses(cases, plants, inputs, daily)
     table.to_csv(segments_path, index=False)
@@ -416,8 +425,10 @@ def plot_sweep_by(cases, plants, inputs, daily, path, segments_path, own_days, s
     rows = table[(table[fixed] == first).all(axis=1)]
     looks = {ALL_DAYS: ("All days\n(% of perfect-foresight revenue)", ORANGE)}
     looks |= {period: (f"{label}\n(% of that period's revenue)", color) for period, (label, color) in SWEEP_PERIODS[split].items()}
-    values = sorted(rows[by].unique())
-    steps = [sum(v > BASE[by] for v in values[:i + 1]) - sum(v < BASE[by] for v in values[i:]) for i in range(len(values))]
+    by_forecast = by == "forecast"
+    values = [f for f in LABELS if f in set(rows[by])] if by_forecast else sorted(rows[by].unique())
+    steps = [0 if by_forecast else sum(v > BASE[by] for v in values[:i + 1]) - sum(v < BASE[by] for v in values[i:])
+             for i in range(len(values))]
 
     def shade(color, step):  # towards white below the base case's value, towards black above it
         rgb, end = mcolors.to_rgb(color), (0.0 if step > 0 else 1.0)
@@ -432,10 +443,10 @@ def plot_sweep_by(cases, plants, inputs, daily, path, segments_path, own_days, s
             part = rows[rows["split"] == "all"] if days == ALL_DAYS else rows[(rows["split"] == split) & (rows["segment"] == days)]
             lines = part.pivot(index="storage_days", columns=by, values="loss_pct")
             for value, step in zip(values, steps):
-                a.plot(lines[value].dropna(), color=shade(color, step), lw=1.6, marker="o", ms=2, zorder=3 - abs(step),
-                       label=BY_LABELS.get(by, by + " {:g}").format(value))
+                a.plot(lines[value].dropna(), color=COLORS[value] if by_forecast else shade(color, step), lw=1.6, marker="o",
+                       ms=2, zorder=3 - abs(step), label=LABELS[value] if by_forecast else BY_LABELS.get(by, by + " {:g}").format(value))
             a.set_title(title, loc="left", fontsize=8)
-        ax[0, 0].set_ylabel("Persistence loss (%)")
+        ax[0, 0].set_ylabel("Loss (%)" if by_forecast else "Persistence loss (%)")
         handles, labels = ax[0, 0].get_legend_handles_labels()
         fig.legend([*handles, Line2D([], [], color=DARK, lw=0.8, ls=":")], [*labels, "Current pond"], loc="outside lower center",
                    ncols=2, frameon=False)
@@ -475,6 +486,47 @@ def plot_window(cases, path, own_days):
         pond_axes(ax, shortfall.index.max(), own_days)
         ax[0].set_xlim(0.3, shortfall.index.max())
         ax[1].set_xlim(0.3, shortfall.index.max())
+        fig.savefig(path, dpi=300)
+        plt.close(fig)
+
+
+def plot_bias(plant, inputs, cases, path):
+    """NWM's flow over the gauge's in the latest hour read before each day's schedule was fixed,
+    a panel for each reach the plant forecasts with NWM, over the days and at the lead of the
+    run's NWM case. The line is the median over BIAS_DAYS days and the band the middle half of
+    them, on a ratio scale: half and double the gauge's flow sit equally far from 1. Dotted
+    lines mark a change of the NWM version behind the forecast (not v2.2, a port of v2.1).
+    """
+    case = cases[cases["forecast"].isin(NWM_FORECASTS)].iloc[0]
+    days = pd.date_range(case["start"], case["end"], freq="D")
+    fixed = days - pd.Timedelta(hours=int(case["lead_h"]))
+    share = nwm_over_gauge(plant, inputs, fixed).set_axis(days).replace([0, np.inf], np.nan)
+    version = pd.Series(nwm_versions(plant, fixed), index=days).replace("v2.2", "v2.1")
+    changes = days[(version != version.shift()).to_numpy()]
+    reaches = {c["name"]: c for c in plant["inflow"]["components"]}
+
+    with plt.rc_context({"font.size": 8}):
+        fig, ax = plt.subplots(share.shape[1], 1, figsize=(PAGE_WIDTH[0], 2.3 * share.shape[1]), sharex=True, layout="constrained",
+                               squeeze=False)
+        for a, name in zip(ax[:, 0], share):
+            running = np.log(share[name]).rolling(BIAS_DAYS, center=True, min_periods=BIAS_DAYS // 3)
+            a.fill_between(days, np.exp(running.quantile(0.25)), np.exp(running.quantile(0.75)), color=AQUA, alpha=0.25, lw=0)
+            a.plot(days, np.exp(running.median()), color=AQUA, lw=1.6)
+            a.axhline(1, color=DARK, lw=0.8)
+            for day in changes:
+                a.axvline(day, color=GRID, lw=0.8, ls=":")
+            a.set_yscale("log")
+            a.set_ylim(*BIAS_RANGE)
+            a.set_yticks([0.25, 0.5, 1, 2], ["0.25", "0.5", "1", "2"])
+            a.minorticks_off()
+            a.set_title(f"{name.capitalize()} (USGS {reaches[name]['site']}, NWM reach {reaches[name]['nwm_feature_id']})\nbelow the gauge "
+                        f"on {(share[name] < 1).mean():.0%} of days, median {share[name].median():.2f} of its flow", loc="left", fontsize=8)
+            a.grid(alpha=0.2)
+            a.spines[["top", "right"]].set_visible(False)
+        for day in changes:
+            ax[0, 0].annotate(version[day], (day, BIAS_RANGE[1]), xytext=(3, -2), textcoords="offset points", va="top", color=DARK)
+        fig.supylabel(f"NWM flow over the gauge's when schedules are fixed\n({BIAS_DAYS}-day median, with the middle half of days)",
+                      fontsize=8)
         fig.savefig(path, dpi=300)
         plt.close(fig)
 
@@ -570,7 +622,7 @@ FIGURES = {"hourly": (plot_hourly, "hourly", ".png"), "daily": (plot_daily, "dai
            "years": (table_years, "daily", ".csv"), "segments": (table_segments, "daily", ".csv"),
            "storms": (table_storms, "daily", ".csv"), "around": (table_around, "daily", ".csv"),
            "sweep": (plot_sweep, "daily", ".png"), "tornado": (plot_tornado, "daily", ".png"),
-           "window": (plot_window, "daily", ".png")}
+           "window": (plot_window, "daily", ".png"), "bias": (plot_bias, "daily", ".png")}
 
 
 if __name__ == "__main__":

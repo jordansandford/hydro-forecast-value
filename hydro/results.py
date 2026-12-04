@@ -197,10 +197,10 @@ def segment_losses(cases, plants, inputs, daily):
     water_year, day_kind, season, storm (storm windows and the other days) and period (the same,
     with spring's storm windows apart from the rest of the year's). A run with an NWM case is also
     split by nwm_version, the model behind the forecast in hand when each day's schedule was fixed,
-    for every case alike.
+    for every case whose schedules are fixed as far ahead as an NWM case's.
     loss_share_pct is the segment's part of its case's loss.
     """
-    with_nwm = cases["forecast"].isin(NWM_FORECASTS).any()
+    nwm_leads = set(cases.loc[cases["forecast"].isin(NWM_FORECASTS), "lead_h"])  # NWM is stored for schedules fixed this far ahead
     kinds = day_kinds(plants[cases.index[0]], inputs)  # pond size does not enter
     rows = []
     for case, settings, perfect in paired_cases(cases):
@@ -212,7 +212,7 @@ def segment_losses(cases, plants, inputs, daily):
         splits = {"all": "all", "water_year": water_year(days).astype(str), "day_kind": day_kind, "season": season,
                   "storm": np.where(in_storm, "storm windows", "other days"),
                   "period": np.where(in_storm, by_season, "other days")}
-        if with_nwm:
+        if settings["lead_h"] in nwm_leads:
             splits["nwm_version"] = nwm_versions(plants[case], days - pd.Timedelta(hours=settings["lead_h"]))
         for split, labels in splits.items():
             for segment, part in by_day.groupby(pd.Series(labels, index=days)):

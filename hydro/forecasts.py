@@ -138,6 +138,18 @@ def nwm_hourly(feature_id, t0, hours, before_h=0):
     return CFS_PER_CMS * (v[:-1] + v[1:]) / 2
 
 
+def nwm_over_gauge(plant, inputs, times):
+    """NWM's flow over the gauge's in the latest hour read before each of `times` (naive EST),
+    from the cycle in hand then: a column per inflow component that has an NWM reach."""
+    share = {}
+    for c in plant["inflow"]["components"]:
+        if "nwm_feature_id" in c:
+            read = pd.DatetimeIndex(times) + pd.Timedelta(hours=c["lag_h"] - 1)  # arrival hour of the latest reading
+            in_nwm = [c["scale"] * nwm_hourly(c["nwm_feature_id"], t, 1, before_h=1)[0] for t in times]
+            share[c["name"]] = np.array(in_nwm) / inputs[c["name"]].reindex(read).to_numpy()
+    return pd.DataFrame(share, index=times)
+
+
 def nwm_versions(plant, times):
     """The NWM version behind the forecast in hand at each of `times` (naive EST)."""
     feature_id = next(c["nwm_feature_id"] for c in plant["inflow"]["components"] if "nwm_feature_id" in c)

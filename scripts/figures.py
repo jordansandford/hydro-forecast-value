@@ -15,8 +15,9 @@
               the storm windows as one period, in a file of its own. --by names a setting the
               run also varies and draws a line for each of its values, in the panels of --panels
     tornado   loss for each case of the run that changes its first case, one row per setting changed
-    window    what a planning window costs against pond size, a line per window: rolling perfect
-              foresight's shortfall from one LP over the whole period, and the persistence loss
+    window    what a planning window costs against pond size, a line per window: the persistence
+              loss, with the band a scaled water value spans, and rolling perfect foresight's
+              shortfall from one LP over the whole period
     bias      each forecast's flow for the committed day as a share of what arrived, for each river
               that is forecast
 
@@ -472,36 +473,40 @@ def plot_sweep_by(cases, plants, inputs, daily, path, segments_path, own_days, s
 
 
 def plot_window(cases, path, own_days):
-    """What a planning window costs, against pond size, with a line for each window of the run.
-    Left: what rolling perfect foresight falls short of one LP over the whole period, the most any
-    plan can earn, as a share of that; dotted, the persistence loss on the longest window, which
-    is what the study measures. Right: the persistence loss. A window is long enough for a pond
-    where its shortfall is small beside the loss and its loss sits on a longer window's.
+    """What a planning window costs, against pond size, with a line for each window of the run; a
+    window run at only some ponds is a check on the others, dashed.
+    Left: the persistence loss, with a band where the run also scales the water value: the loss is
+    somewhere in the band, whichever scale is right.
+    Right: what rolling perfect foresight falls short of one LP over the whole period, the most
+    any plan can earn, as a share of that.
+    A window is long enough for a pond where its loss sits on a longer window's with no band to
+    speak of, and its plan is close to the best.
     """
-    adj = cases.pivot(index="storage_days", columns=["forecast", "window_days"], values="adj_revenue")
+    loss = cases[cases["forecast"] == "persistence"].pivot(index="storage_days", columns=["window_days", "mu_scale"], values="loss_pct")
+    adj = cases[cases["mu_scale"] == BASE["mu_scale"]].pivot(index="storage_days", columns=["forecast", "window_days"], values="adj_revenue")
     shortfall = 100 * (1 - adj["perfect"].div(adj[WHOLE_PERIOD].max(axis=1), axis=0))  # the LP is the same on every window
-    loss = cases[cases["forecast"] == "persistence"].pivot(index="storage_days", columns="window_days", values="loss_pct")
     windows = sorted(shortfall.columns)
-    shades = {w: tuple(c + 0.7 * (1 - i / max(len(windows) - 1, 1)) * (1 - c) for c in mcolors.to_rgb(BLUE))
-              for i, w in enumerate(windows)}  # a longer window is darker
+    scales = sorted(loss.columns.get_level_values("mu_scale").unique())
 
     with plt.rc_context({"font.size": 8}):
-        fig, ax = plt.subplots(1, 2, figsize=(PAGE_WIDTH[0], 3.2), layout="constrained")
-        for w in windows:
-            ax[0].plot(shortfall[w].dropna(), color=shades[w], lw=1.6, marker="o", ms=2.5, label=f"{w}-day window")
-            if w in loss:
-                ax[1].plot(loss[w].dropna(), color=shades[w], lw=1.6, marker="o", ms=2.5)
-        measured = loss[max(loss.columns)].dropna()
-        ax[0].plot(measured, color=DARK, lw=1, ls="--", label=f"Persistence loss, {max(loss.columns)}-day window")
-        ax[0].set_yscale("log")
-        ax[0].set_title("Rolling perfect foresight below one LP\nover the whole period (% of its revenue)", loc="left", fontsize=8)
-        ax[1].set_title("Persistence loss\n(% of perfect-foresight revenue)", loc="left", fontsize=8)
+        fig, ax = plt.subplots(1, 2, figsize=(PAGE_WIDTH[0], 3.8), layout="constrained")
+        for window, color in zip(windows, [ORANGE, BLUE, DARK, AQUA]):
+            line = loss[(window, BASE["mu_scale"])].dropna()
+            look = dict(lw=1.8) if len(line) == len(loss) else dict(lw=1, ls="--")
+            ax[0].plot(line, color=color, marker="o", ms=2.5, zorder=3, label=f"{window}-day window", **look)
+            ax[1].plot(shortfall[window].dropna(), color=color, marker="o", ms=2.5, **look)
+            band = loss[window].drop(columns=BASE["mu_scale"]).dropna()
+            if not band.empty:
+                ax[0].fill_between(band.index, band.min(axis=1), band.max(axis=1), color=color, alpha=0.22, lw=0)
+        ax[0].set_title("Persistence loss\n(% of perfect-foresight revenue)", loc="left", fontsize=8)
+        ax[1].set_title("Rolling perfect foresight below the best\npossible plan (% of that plan's revenue)", loc="left", fontsize=8)
         handles, labels = ax[0].get_legend_handles_labels()
-        fig.legend([*handles, Line2D([], [], color=DARK, lw=0.8, ls=":")], [*labels, "Current pond"], loc="outside lower center",
-                   ncols=3, frameon=False)
-        pond_axes(ax, shortfall.index.max(), own_days)
-        ax[0].set_xlim(0.3, shortfall.index.max())
-        ax[1].set_xlim(0.3, shortfall.index.max())
+        fig.legend([*handles, Patch(color=GRID, alpha=0.3), Line2D([], [], color=DARK, lw=0.8, ls=":")],
+                   [*labels, f"Water value × {scales[0]:g} to × {scales[-1]:g}", "Current pond"],
+                   loc="outside lower center", ncols=3, frameon=False)
+        pond_axes(ax, loss.index.max(), own_days)
+        ax[0].set_ylim(0, None)
+        ax[1].set_ylim(0, None)
         fig.savefig(path, dpi=300)
         plt.close(fig)
 

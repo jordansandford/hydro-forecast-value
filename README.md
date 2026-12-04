@@ -61,11 +61,17 @@ python -m scripts.run config/wilder.yaml --name nwm --forecast perfect persisten
 python -m scripts.figures config/wilder.yaml segments --name nwm
 
 # recreational releases on Saturdays of the plant's release season, beside none: the difference in
-# revenue is what the releases cost. Then one release a week on Saturday or Sunday, the day chosen
-# by each plan and announced three days ahead
+# revenue is what the releases cost
 python -m scripts.run config/wilder.yaml --name releases --release-on none saturday
+
+# release days the plan chooses, each announced three days ahead. --release-on names the days a
+# release may fall on, --release-pick how many each period owes, and --release-period-weeks how long
+# a period is: 1 is each week, 4 each four weeks from the week the season starts in, 0 the whole
+# season. Here one a week on Saturday or Sunday, then twenty over the season on any of them
 python -m scripts.run config/wilder.yaml --name releases --release-on saturday+sunday --release-pick 1 \
     --release-notice-days 3
+python -m scripts.run config/wilder.yaml --name releases --release-on saturday+sunday --release-pick 20 \
+    --release-period-weeks 0 --release-notice-days 3
 
 # a storm week with every hour kept; then its figure
 python -m scripts.run config/wilder.yaml --start 2025-10-30 --end 2025-11-05 \
@@ -91,6 +97,7 @@ hydro/                library code
   inputs.py           build a plant's hourly inputs
   forecasts.py        perfect, persistence and NWM inflow forecasts
   model.py            one planning window LP
+  releases.py         recreational releases: their calendar, what each period owes, and the value of one made now
   simulate.py         rolling-horizon operation and real-time step
   results.py          a run's tables of cases and days, and the scoring that compares cases
 scripts/              run.py (simulate cases), figures.py, and the checks; logic lives in hydro/

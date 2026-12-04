@@ -39,7 +39,12 @@ def main():
     ap.add_argument("--release-length-h", nargs="+", type=int, default=[BASE["release_length_h"]],
                     help="hours a release lasts; the plant's own if left out")
     ap.add_argument("--release-pick", nargs="+", type=int, default=[BASE["release_pick"]],
-                    help="releases a week owes among its --release-on days, chosen by each plan; every one if left out")
+                    help="releases a period owes among its --release-on days, chosen by each plan; every one if left out")
+    ap.add_argument("--release-period-weeks", nargs="+", type=int, default=[BASE["release_period_weeks"]],
+                    help="weeks in a period, counted from the week the season starts in; 0 is the whole season")
+    ap.add_argument("--release-psi", nargs="+", default=[BASE["release_psi"]], choices=["ratio", "mean"],
+                    help="value of a release made now, for a period that runs past the window: the cost below which "
+                         "the share of past releases still owed falls, or their mean")
     ap.add_argument("--release-notice-days", nargs="+", type=int, default=[BASE["release_notice_days"]],
                     help="days before a chosen release day's schedule is fixed that it is announced")
     ap.add_argument("--error-scale", nargs="+", type=float, default=[BASE["error_scale"]],
@@ -92,7 +97,7 @@ def main():
              forecast, error_scale) in itertools.product(
                 args.settlement, args.lead_h,
                 itertools.product(args.release_on, args.release_cfs, args.release_start_h, args.release_length_h,
-                                  args.release_pick, args.release_notice_days),
+                                  args.release_pick, args.release_period_weeks, args.release_notice_days, args.release_psi),
                 args.window_days, args.forecast_days, args.known_days,
                 args.price_days, args.forecast_components, args.mu_scale, args.forecast, args.error_scale):
             case = case_settings(plant, args.start, args.end, forecast, error_scale, window_days, forecast_days, known_days,

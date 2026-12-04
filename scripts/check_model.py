@@ -11,8 +11,8 @@ from hydro import forecasts
 from hydro.forecasts import CFS_PER_CMS, inflow_forecast, nwm_hourly
 from hydro.inputs import seasonal_mean
 from hydro.model import solve_window
-from hydro.simulate import (owed_releases, plan_window, planning_prices, projected_start, realize_day,
-                            release_schedule, two_settlement_revenue)
+from hydro.releases import owed_releases, period_quotas, period_start, release_schedule, release_value, week_start
+from hydro.simulate import plan_window, planning_prices, projected_start, realize_day, two_settlement_revenue
 
 
 def tiny_plant(**overrides):
@@ -80,14 +80,14 @@ def main():
     #     remaining 2 go to the $20 hour. The ramp link (limit 5, from a turbine flow of 4) is kept.
     prices, release = np.r_[10, 20, np.full(46, 1.0)], np.r_[4, np.zeros(23), 4, np.zeros(23)]
     both = {0: 1, 1: 1}
-    plan, ramp_waived = plan_window(tiny_plant(f_ramp=5), prices, np.zeros(48), 6, 0, release, both, [], prev_q=4)
+    plan, ramp_waived = plan_window(tiny_plant(f_ramp=5), prices, np.zeros(48), 6, 0, release, both, [], {}, prev_q=4)
     results += [check("hierarchy release held", [plan["z"][0], plan["z"][1]], [1, 0]), check("hierarchy q", plan["q"][:2], [4, 2]),
                 check("hierarchy ramp link kept", int(ramp_waived), 0)]
 
     # 6d. The same with the turbines at 5 in the hour before and a ramp limit of 1: stepping down 4, 3, 2, 1
     #     needs 10 units, so the link is waived (the release can then be spilled), and the first day's
     #     release is still held: the ramp gives way before a release does.
-    plan, ramp_waived = plan_window(tiny_plant(f_ramp=1), prices, np.zeros(48), 6, 0, release, both, [], prev_q=5)
+    plan, ramp_waived = plan_window(tiny_plant(f_ramp=1), prices, np.zeros(48), 6, 0, release, both, [], {}, prev_q=5)
     results += [check("hierarchy ramp link waived", int(ramp_waived), 1),
                 check("hierarchy release still held", [plan["z"][0], plan["z"][1]], [1, 0]),
                 check("hierarchy release met", plan["q"][0] + plan["s"][0], 4)]
@@ -110,7 +110,7 @@ def main():
 
     # 6g. Rule hierarchy with both days' releases owed and neither announced: 8 units are needed and 6
     #     are there, so what is owed on open days gives way, and the plan is free to make none.
-    plan, _ = plan_window(tiny_plant(), prices, np.zeros(48), 6, 0, release, {}, [([0, 1], 2, 0)], prev_q=None)
+    plan, _ = plan_window(tiny_plant(), prices, np.zeros(48), 6, 0, release, {}, [([0, 1], 2, 0)], {}, prev_q=None)
     results += [check("hierarchy owed release gives way obj", plan["obj"], 115)]
 
     # 6h. What weeks owe, one release each among Saturday and Sunday (8 and 9 June 2024, then 15 and 16).
@@ -119,12 +119,51 @@ def main():
     #     makes it up (announced 1); the next week has Saturday here and Sunday after, so owes (1, 1).
     #     The same with the 8th delivered: Sunday has no release.
     weekend = pd.DatetimeIndex(["2024-06-08", "2024-06-09", "2024-06-15", "2024-06-16"])
-    z, owed = owed_releases(pd.date_range("2024-06-03", periods=7), weekend, {}, set(), 1)
+    weeks = week_start(weekend)
+    one_a_week = pd.Series(1, index=weeks.unique())
+    z, owed = owed_releases(pd.date_range("2024-06-03", periods=7), weekend, weeks, one_a_week, {}, set())
     results += [check("owed, week open: none announced", len(z), 0), check("owed, week open", [*owed[0][0], *owed[0][1:]], [5, 6, 1, 0])]
-    z, owed = owed_releases(pd.date_range("2024-06-09", periods=7), weekend, {weekend[0]: 1}, set(), 1)
+    z, owed = owed_releases(pd.date_range("2024-06-09", periods=7), weekend, weeks, one_a_week, {weekend[0]: 1}, set())
     results += [check("owed, make-up", z[0], 1), check("owed, next week", [*owed[0][0], *owed[0][1:]], [6, 1, 1])]
-    z, owed = owed_releases(pd.date_range("2024-06-09", periods=7), weekend, {weekend[0]: 1}, {weekend[0]}, 1)
+    z, owed = owed_releases(pd.date_range("2024-06-09", periods=7), weekend, weeks, one_a_week, {weekend[0]: 1}, {weekend[0]})
     results += [check("owed, delivered", z[0], 0)]
+
+    # 6i. ψ, for a period that runs past the window: the second day's release costs 115 − 100 = 15 and one
+    #     more release day waits after the window (6f made none). With ψ = 20 on each day the release
+    #     is worth making now on the second day, 100 + 20 = 120; with ψ = 10 it is left for later.
+    r = solve_window(tiny_plant(), prices, np.zeros(48), 6, 0, release, announced={}, owed=[([0, 1], 1, 1)], psi={0: 20, 1: 20})
+    results += [check("psi above the cost", [r["z"][0], r["z"][1]], [0, 1]), check("psi above the cost obj", r["obj"], 120)]
+    r = solve_window(tiny_plant(), prices, np.zeros(48), 6, 0, release, announced={}, owed=[([0, 1], 1, 1)], psi={0: 10, 1: 10})
+    results += [check("psi below the cost", [r["z"][0], r["z"][1]], [0, 0])]
+
+    # 6j. Periods of two weeks in a season that starts on Thursday 30 May: its week starts Monday 27 May,
+    #     so 8 June is in the period of 27 May and 15 June in that of 10 June. A period of one week
+    #     is the week itself, and of 0 weeks the whole season, from 27 May.
+    season = {"recreation": {"season": ["05-30", "10-13"]}}
+    starts = period_start(season, weekend, 2)
+    results += [check("two-week periods", [starts[0].day, starts[0].month, starts[2].day, starts[2].month], [27, 5, 10, 6]),
+                check("one-week periods are weeks", int((period_start(season, weekend, 1) == weeks).all()), 1),
+                check("the season as one period", [d.day for d in period_start(season, weekend, 0)], [27, 27, 27, 27])]
+
+    # 6j2. What a period owes. One a week: 1 in each of the two weeks. Four every four weeks: the block of
+    #      27 May holds all four days here and owes 4 × 4 / 8 = 2. Twenty a season, in a run that holds only
+    #      the last three weekend days of the 2018 season, 6, 7 and 13 October, of its 39: 20 × 3 / 39,
+    #      rounded up, 2. With no number to pick, every release day: 4.
+    tail = pd.DatetimeIndex(["2018-10-06", "2018-10-07", "2018-10-13"])
+    results += [check("quota, one a week", period_quotas(season, weekend, weeks, 1, 1), [1, 1]),
+                check("quota, a block cut short", period_quotas(season, weekend, period_start(season, weekend, 4), 4, 4), [2]),
+                check("quota, a season cut short", period_quotas(season, tail, period_start(season, tail, 0), 20, 0), [2]),
+                check("quota, a calendar", period_quotas(season, weekend, period_start(season, weekend, 0), None, 0), [4])]
+
+    # 6k. ψ from the other years' release costs between two days of the year (or within 7 days of them).
+    #     2023 holds 0, 100, 200, 300 and one in September, out of range; 2024, the year itself, is
+    #     left out. One release still to place over four days: the cost below which a quarter fall,
+    #     75; all four needed: the dearest, 300; the mean rule: 150.
+    costs = pd.Series([0.0, 100, 200, 300, 999, 5], index=pd.DatetimeIndex(["2023-06-10", "2023-06-11", "2023-06-17", "2023-06-18",
+                                                                           "2023-09-02", "2024-06-08"]))
+    first, last = pd.Timestamp("2024-06-08"), pd.Timestamp("2024-06-16")
+    results += [check("psi, ratio rule", [release_value(costs, first, last, 0.25, "ratio"), release_value(costs, first, last, 1, "ratio")], [75, 300]),
+                check("psi, mean rule", release_value(costs, first, last, 0.25, "mean"), 150)]
 
     # 7. Water balance holds in every hour of a solve.
     r = solve_window(tiny_plant(), [10, 20], [3, 1], v0=5, mu=12)

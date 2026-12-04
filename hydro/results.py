@@ -12,12 +12,14 @@ import pandas as pd
 from hydro.forecasts import NWM_FORECASTS, nwm_versions, running_errors
 from hydro.inputs import day_kinds, forecast_columns, storm_windows, water_year
 from hydro.plant import CFS_H_PER_AF
-from hydro.simulate import WHOLE_PERIOD, release_schedule, run_rolling, run_whole_period, water_value, week_start
+from hydro.settings import MISSED_RELEASE_USD
+from hydro.releases import period_quotas, period_start, release_schedule
+from hydro.simulate import WHOLE_PERIOD, run_rolling, run_whole_period, water_value
 
 # The columns that identify a case in a results table.
 SETTINGS = ["plant", "start", "end", "forecast", "error_scale", "window_days", "forecast_days", "known_days", "price_days",
             "forecast_components", "release_on", "release_cfs", "release_start_h", "release_length_h", "release_pick",
-            "release_notice_days", "mu_scale",
+            "release_period_weeks", "release_notice_days", "release_psi", "mu_scale",
             "storm_scale", "spring_storm_scale", "storage_days", "lead_h", "settlement"]
 # What a case shares with the perfect-foresight case it is measured against: every setting but its
 # forecast and that forecast's error.
@@ -28,15 +30,16 @@ SEASONS = dict(zip([12, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], ["Dec-Feb"] * 3 + ["
 
 def case_settings(plant, start, end, forecast, error_scale, window_days, forecast_days, known_days, price_days,
                   forecast_components, release_on, release_cfs, release_start_h, release_length_h, release_pick,
-                  release_notice_days, mu_scale, lead_h, settlement):
+                  release_period_weeks, release_notice_days, release_psi, mu_scale, lead_h, settlement):
     """A case as the results tables identify it: one value per column of SETTINGS.
 
     price_days None is the whole window. forecast_components is names joined by "+", or None for
     those the plant config marks; it is stored in the config's order. Perfect foresight and the
     whole-period LP have no error to scale: theirs is stored as 1. release_on is days of the
     week joined by "+", stored in the week's order, or "none"; a release's flow, start and length are
-    the plant's own where None, and stored as 0 in a case with no releases. release_pick is stored
-    as 0, with a notice of 0, where every release_on day has a release: there is nothing to choose.
+    the plant's own where None, and stored as 0 in a case with no releases. Where release_pick is
+    None there is nothing to choose: it is stored as 0, with a period and a notice of 0 and no ψ.
+    A period of 0 weeks is the whole season.
     """
     names = [c["name"] for c in plant["inflow"]["components"]]
     chosen = forecast_columns(plant) if forecast_components is None else forecast_components.split("+")
@@ -58,15 +61,13 @@ def case_settings(plant, start, end, forecast, error_scale, window_days, forecas
         release_length_h = own_end_h - own_start_h if release_length_h is None else release_length_h
         if release_cfs <= 0 or release_start_h < 0 or release_length_h < 1 or release_start_h + release_length_h > 24:
             raise ValueError("a release holds a flow above zero for whole hours within one day")
-    if release_pick is None or release_pick >= len(release_days):
-        release_pick, release_notice_days = 0, 0
+    if release_pick is None or not release_days:
+        release_pick, release_period_weeks, release_notice_days, release_psi = 0, 0, 0, "none"
     else:
-        at = [DAYS_OF_WEEK.index(d) for d in release_days]
         if forecast == WHOLE_PERIOD:
             raise ValueError("the whole-period LP takes a release calendar, not release days to choose")
-        if release_pick < 1 or release_notice_days < 0 or window_days < release_notice_days + max(at) - min(at) + 1:
-            raise ValueError("a week's release days must all be in the window when the first is announced: "
-                             f"{release_notice_days + max(at) - min(at) + 1} days for this notice")
+        if release_pick < 1 or release_period_weeks < 0 or not 0 <= release_notice_days < window_days:
+            raise ValueError("a period owes at least one release, announced while its day is in the window")
     return {
         "plant": plant["name"],
         "start": str(pd.Timestamp(start).date()),
@@ -83,7 +84,9 @@ def case_settings(plant, start, end, forecast, error_scale, window_days, forecas
         "release_start_h": release_start_h,
         "release_length_h": release_length_h,
         "release_pick": release_pick,
+        "release_period_weeks": release_period_weeks,
         "release_notice_days": release_notice_days,
+        "release_psi": release_psi,
         "mu_scale": mu_scale,
         "storm_scale": plant["model"]["storm_scale"],
         "spring_storm_scale": plant["model"]["spring_storm_scale"],
@@ -114,14 +117,14 @@ def run_case(plant, inputs, case):
         hourly, log = run_rolling(plant, inputs, case["start"], case["end"], case["forecast"], case["window_days"],
                                   case["forecast_days"], case["known_days"], case["price_days"],
                                   case["forecast_components"].split("+"), release_flow, case["release_pick"] or None,
-                                  case["release_notice_days"], case["mu_scale"],
+                                  case["release_period_weeks"], case["release_notice_days"], case["release_psi"], case["mu_scale"],
                                   case["lead_h"], case["settlement"], case["error_scale"])
     daily = daily_totals(hourly, log)
     row = {
         **case,
         **period_metrics(plant, inputs, daily),
-        "releases_owed": releases_owed(release_flow.loc[case["start"]: pd.Timestamp(case["end"]) + pd.Timedelta(hours=23)],
-                                       case["release_pick"] or None),
+        "releases_owed": releases_owed(plant, release_flow.loc[case["start"]: pd.Timestamp(case["end"]) + pd.Timedelta(hours=23)],
+                                       case["release_pick"] or None, case["release_period_weeks"]),
         "releases_due": int((hourly["release_flow"] > 0).resample("D").max().sum()),
         "releases_short": int((daily["release_short_h"] > 0).sum()),
         "releases_cancelled": int(log["release_cancelled"].sum()),
@@ -130,14 +133,17 @@ def run_case(plant, inputs, case):
         "solve_ms": 1000 * log["solve_time"].mean(),
         "wall_s": time.time() - t_start,
     }
+    row["releases_missed"] = row["releases_owed"] - row["releases_due"] + row["releases_short"]
     return row, daily, hourly
 
 
-def releases_owed(release_flow, pick):
-    """Releases the weeks of an hourly release flow owe: pick in each, or every release day."""
+def releases_owed(plant, release_flow, pick, period_weeks):
+    """Releases the periods of an hourly release flow owe: the sum of their period_quotas."""
     by_day = (release_flow > 0).resample("D").max()
-    in_week = by_day.groupby(week_start(by_day.index)).sum()
-    return int(in_week.sum() if pick is None else in_week.clip(upper=pick).sum())
+    release_days = by_day.index[by_day]
+    if not len(release_days):
+        return 0
+    return int(period_quotas(plant, release_days, period_start(plant, release_days, period_weeks), pick, period_weeks).sum())
 
 
 def read_cases(path):
@@ -148,12 +154,15 @@ def read_cases(path):
 def loss_vs_perfect(table):
     """Add loss_usd and loss_pct: storage-adjusted revenue below the perfect-foresight case that
     shares the SHARED settings (NaN where there is none). A WHOLE_PERIOD case's is negative: what
-    rolling perfect foresight falls short of it."""
-    perfect = table[table["forecast"] == "perfect"].set_index(SHARED)["adj_revenue"]
-    out = table.drop(columns=["loss_usd", "loss_pct"], errors="ignore")
-    reference = perfect.reindex(pd.MultiIndex.from_frame(out[SHARED])).to_numpy()
+    rolling perfect foresight falls short of it. And missed_usd: the releases it misses beyond
+    that case's, a release owed and not delivered in full, at MISSED_RELEASE_USD each."""
+    perfect = table[table["forecast"] == "perfect"].set_index(SHARED)
+    out = table.drop(columns=["loss_usd", "loss_pct", "missed_usd"], errors="ignore")
+    paired = pd.MultiIndex.from_frame(out[SHARED])
+    reference = perfect["adj_revenue"].reindex(paired).to_numpy()
     out["loss_usd"] = reference - out["adj_revenue"]
     out["loss_pct"] = 100 * out["loss_usd"] / reference
+    out["missed_usd"] = MISSED_RELEASE_USD * (out["releases_missed"] - perfect["releases_missed"].reindex(paired).to_numpy())
     return out
 
 

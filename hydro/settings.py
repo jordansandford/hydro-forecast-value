@@ -16,7 +16,9 @@ BASE = {
     "release_cfs": None,                     # flow a release holds; None is the plant's own
     "release_start_h": None,                 # hour of the day (EST) a release starts; None is the plant's own
     "release_length_h": None,                # hours a release lasts; None is the plant's own
-    "release_pick": None,                    # releases a week owes among its release_on days, chosen by the plan; None is every one
+    "release_pick": None,                    # releases a period owes among its release_on days, chosen by the plan; None is every one
+    "release_period_weeks": 1,               # weeks in a period, counted from the week the season starts in; 0 is the whole season
+    "release_psi": "ratio",                  # ψ of a period that runs past the window: "ratio" or the past "mean" cost (hydro.releases.release_value)
     "release_notice_days": 3,                # days before a chosen release day's schedule is fixed that it is announced
     "error_scale": 1.0,                      # multiplies a forecast's error: a plan sees actual + this × (forecast − actual)
     "window_days": 7,                        # days each daily solve plans
@@ -35,6 +37,8 @@ BASE = {
 # Fixed choices: stated, not swept.
 COMMIT_H = 24                                    # hours of each daily solve that are committed and played out
 MU_LOOKBACK_DAYS = 365                           # μ is η × the mean day-ahead LMP over this many days before a solve
+RELEASE_COST_DAYS_AROUND = 3                     # a release's cost for ψ comes from a plan of the days this far either side of it
+MISSED_RELEASE_USD = 5000                        # what a release owed and not delivered in full is counted at beside the revenue loss
 PERSISTENCE_H = 24                               # persistence averages this many hours before the forecast is made
 POND_START = 0.5                                 # every case starts with the pond at this fraction of the band
 REFERENCE_PERIOD = ("2018-10-01", "2026-09-30")  # the days behind the storm, seasonal and mean-inflow statistics

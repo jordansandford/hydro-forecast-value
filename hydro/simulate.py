@@ -21,13 +21,14 @@ only; if the window's releases still cannot all be met, it is planned without th
 A release its own day's plan gives up is cancelled: the schedule is public a day ahead, so it is
 not attempted in real time. Such days are logged (ramp_waived, release_cancelled).
 
-Release days are the plant's calendar, or chosen: each week owes a number of releases among its
-release days, and a day's is announced, as held or not, a notice period before its schedule is
+Release days are the plant's calendar, or chosen: each period of a number of weeks owes a number
+of releases among its release days, and a day's is announced, as held or not, a notice period before its schedule is
 fixed. Until then it is open and each plan chooses it anew. A release is announced only if the
 plan making the announcement holds it, so one cancelled later was undone by a newer forecast; a
-week that cannot hold what it owes misses it. A week owes again a release that was cancelled or
-cut short, for as long as one of its days is still open; a schedule fixed before the day before
-has run takes that day's release as delivered.
+period that cannot hold what it owes misses it. A period owes again a release that was cancelled
+or cut short, for as long as one of its days is still open; a schedule fixed before the day before
+has run takes that day's release as delivered. A period that runs past the window is planned
+with ψ, the value of a release made now in place of a later one.
 """
 
 import numpy as np
@@ -36,7 +37,8 @@ import pandas as pd
 from hydro.forecasts import inflow_forecast
 from hydro.inputs import build_inputs, seasonal_inflow
 from hydro.model import InfeasibleWindow, solve_window
-from hydro.settings import COMMIT_H, MU_LOOKBACK_DAYS, PERSISTENCE_H
+from hydro.releases import owed_releases, period_quotas, period_start, release_values
+from hydro.settings import COMMIT_H, MU_LOOKBACK_DAYS, PERSISTENCE_H, RELEASE_COST_DAYS_AROUND
 
 TOL = 1e-6  # cfs·h beyond a pond limit before the real-time step deviates
 CHECK_TOL = 1e-3  # cfs or cfs·h by which a realized schedule may miss a hard rule (solver precision)
@@ -50,20 +52,6 @@ def inputs_for_run(plant, start, end, window_days, lead_h):
     the schedule is fixed), to window_days after it for the last day's look-ahead."""
     before = max(pd.Timedelta(days=MU_LOOKBACK_DAYS), pd.Timedelta(hours=PERSISTENCE_H + lead_h))
     return build_inputs(plant, (pd.Timestamp(start) - before).normalize(), pd.Timestamp(end) + pd.Timedelta(days=window_days))
-
-
-def release_schedule(plant, index, days_of_week, flow_cfs, start_h, length_h):
-    """Required recreational release flow per hour (cfs; 0 where none): flow_cfs for length_h hours
-    from start_h (EST) on the given days of the week (lower-case names) within the plant's season."""
-    flow = pd.Series(0.0, index=index)
-    if not days_of_week:
-        return flow
-    first, last = plant["recreation"]["season"]
-    month_day = index.strftime("%m-%d")
-    in_season = (month_day >= first) & (month_day <= last)
-    on = in_season & index.day_name().str.lower().isin(days_of_week) & (index.hour >= start_h) & (index.hour < start_h + length_h)
-    flow[on] = flow_cfs
-    return flow
 
 
 def past_price(inputs, t0):
@@ -86,51 +74,35 @@ def planning_prices(lmp, known_h, later_price):
     return prices
 
 
-def week_start(days):
-    """The Monday of each day's week."""
-    return days - pd.to_timedelta(days.dayofweek, "D")
-
-
-def owed_releases(days, release_days, announced, delivered, pick):
-    """What a window's weeks still owe, for a plan over `days`.
-
-    release_days are all the days a release can fall on, announced maps those already decided to
-    their z_d, delivered holds those whose release met its flow in every hour, and pick is the
-    number each week owes (None for every release day). A week owes N_p: its number less those
-    delivered, and no more than the days it has left can hold. An open day the count leaves no
-    choice over is announced for this plan.
-
-    Outputs: (z_d by day of the window, for its release days not open; (days of the window, N_p,
-             M_p) for each week with a choice left, M_p being its release days after the window)
-    """
-    in_window = [i for i, day in enumerate(days) if day in release_days]
-    z = {i: announced[days[i]] for i in in_window if days[i] in announced}
-    weeks = week_start(release_days)
-    owed = []
-    for monday in sorted({week_start(days[i:i + 1])[0] for i in in_window}):
-        week = release_days[weeks == monday]
-        here = [i for i in in_window if days[i] in week]
-        still_open = [i for i in here if i not in z]
-        held = sum(z[i] for i in here if i in z)
-        after = int((week > days[-1]).sum())
-        n = min((len(week) if pick is None else min(pick, len(week))) - sum(day in delivered for day in week),
-                held + len(still_open) + after)
-        if not still_open:
+def release_costs(plant, inputs, release_flow, release_days, solver="highs"):
+    """What a release on each release day costs ($), for ψ: the objective of a plan of the days
+    around it without the release less that of the same plan with it, on the inflow and prices that arrived,
+    from the pond's starting level. It depends on no forecast, so every forecast is given the same ψ."""
+    H = 24 * (2 * RELEASE_COST_DAYS_AROUND + 1)
+    costs = {}
+    for day in release_days:
+        t0 = day - pd.Timedelta(days=RELEASE_COST_DAYS_AROUND)
+        window = inputs.loc[t0: t0 + pd.Timedelta(hours=H - 1)]
+        if len(window) < H or window[["lmp_da", "inflow"]].isna().any().any():
             continue
-        if n - after - held >= len(still_open):
-            z.update(dict.fromkeys(still_open, 1))
-        elif n <= held:
-            z.update(dict.fromkeys(still_open, 0))
-        else:
-            owed.append((here, n, after))
-    return z, owed
+        release = release_flow.loc[window.index].where(window.index.normalize() == day, 0.0).to_numpy()
+        plans = []
+        for flow in (None, release):
+            try:
+                plans.append(solve_window(plant, window["lmp_da"], window["inflow"], plant["model"]["v_start"],
+                                          water_value(plant, inputs, t0), flow, None, solver)["obj"])
+            except InfeasibleWindow:  # no plan can hold it: not a day a release would be put on
+                break
+        if len(plans) == 2:
+            costs[day] = plans[0] - plans[1]
+    return pd.Series(costs)
 
 
-def plan_window(plant, prices, inflow_fc, v0, mu, release_flow, announced, owed, prev_q, solver="highs"):
+def plan_window(plant, prices, inflow_fc, v0, mu, release_flow, announced, owed, psi, prev_q, solver="highs"):
     """Solve a planning window of whole days, giving way by the rule hierarchy when no schedule
     satisfies every rule: first the ramp link to the hour before the window, then the releases its
-    weeks owe on days still open, then the announced releases, the latest day's first, until one
-    does. release_flow, announced and owed are solve_window's.
+    periods owe on days still open, then the announced releases, the latest day's first, until one
+    does. release_flow, announced, owed and psi are solve_window's.
 
     Outputs: (plan, whether the ramp link was waived)
     """
@@ -139,7 +111,7 @@ def plan_window(plant, prices, inflow_fc, v0, mu, release_flow, announced, owed,
     while True:
         for link in links:
             try:
-                return solve_window(plant, prices, inflow_fc, v0, mu, release_flow, link, solver, announced, owed), link != prev_q
+                return solve_window(plant, prices, inflow_fc, v0, mu, release_flow, link, solver, announced, owed, psi), link != prev_q
             except InfeasibleWindow:
                 pass
         held = [day for day, z in announced.items() if z]
@@ -218,8 +190,8 @@ def two_settlement_revenue(plant, lmp_da, lmp_rt, q_plan, q):
 
 
 def run_rolling(plant, inputs, start, end, forecast, window_days, forecast_days, known_days, price_days,
-                forecast_components, release_flow, release_pick, release_notice_days, mu_scale, lead_h, settlement,
-                error_scale, solver="highs"):
+                forecast_components, release_flow, release_pick, release_period_weeks, release_notice_days, release_psi,
+                mu_scale, lead_h, settlement, error_scale, solver="highs"):
     """Simulate daily rolling operation from `start` to `end` (inclusive days).
 
     inputs are those of inputs_for_run, for the longest window and lead run on them.
@@ -227,9 +199,12 @@ def run_rolling(plant, inputs, start, end, forecast, window_days, forecast_days,
     known. A forecast component is planned on its seasonal mean after the window's first
     forecast_days days, a known one after its first known_days, and prices on the past year's
     mean after the first price_days. release_flow is the flow a recreational release holds, per
-    hour of inputs (cfs; release_schedule): each week owes release_pick releases among its days
-    with one (None for every such day), and a day's is announced release_notice_days before its
-    schedule is fixed. mu_scale multiplies μ in the solves only. error_scale
+    hour of inputs (cfs; hydro.releases): each period of release_period_weeks weeks owes
+    release_pick releases among its days with one (None for every such day; a period cut short
+    owes its share), a day's is
+    announced release_notice_days before its schedule is fixed, and release_psi is the rule of
+    release_value for a period that runs past the window. mu_scale multiplies μ in the solves
+    only. error_scale
     multiplies the forecast's error (hydro.forecasts). Each day's
     schedule is fixed lead_h hours before the day starts, on the forecast made then, and its
     plan starts from the pond level projected then (the first day starts from the run's given
@@ -251,8 +226,13 @@ def run_rolling(plant, inputs, start, end, forecast, window_days, forecast_days,
     today = slice(0, COMMIT_H)
     day_before = None
     hourly, log = [], []
+    if release_pick is not None:  # release days to choose end with the run: none after it can hold what a period owes
+        release_flow = release_flow.where(release_flow.index < pd.Timestamp(end).normalize() + pd.Timedelta(days=1), 0.0)
     by_day = (release_flow.loc[pd.Timestamp(start).normalize():] > 0).resample("D").max()
     release_days = by_day.index[by_day]
+    periods = period_start(plant, release_days, release_period_weeks) if len(release_days) else release_days
+    quotas = period_quotas(plant, release_days, periods, release_pick, release_period_weeks)
+    costs = None  # of a release on each release day, worked out once a period runs past a window
     # Release days decided, with their z_d (a calendar's are public from the start), and those whose release met its flow
     announced, delivered = dict.fromkeys(release_days, 1) if release_pick is None else {}, set()
 
@@ -271,7 +251,10 @@ def run_rolling(plant, inputs, start, end, forecast, window_days, forecast_days,
         release = release_flow.loc[window.index].to_numpy()
         day_before_due = lead_h > 0 and announced.get(t0 - pd.Timedelta(days=1)) == 1  # still to run when this schedule is fixed
         believed = delivered | {t0 - pd.Timedelta(days=1)} if day_before_due else delivered
-        z_announced, owed = owed_releases(days, release_days, announced, believed, release_pick)
+        z_announced, owed = owed_releases(days, release_days, periods, quotas, announced, believed)
+        if any(after for _, _, after in owed) and costs is None:
+            costs = release_costs(plant, inputs, release_flow, release_days, solver)
+        psi = release_values(days, release_days, periods, z_announced, owed, costs, release_psi)
         past = past_price(inputs, t0)
         mu = mu_scale * p["eta"] * past
         prices = planning_prices(window["lmp_da"], 24 * price_days, past)
@@ -279,7 +262,7 @@ def run_rolling(plant, inputs, start, end, forecast, window_days, forecast_days,
         v0_plan, prev_q_plan = v0, prev_q
         if lead_h > 0 and day_before is not None:
             v0_plan, prev_q_plan = projected_start(plant, day_before, fc_from_fixing[:lead_h], lead_h)
-        plan, ramp_waived = plan_window(plant, prices, inflow_fc, v0_plan, mu, release, z_announced, owed, prev_q_plan, solver)
+        plan, ramp_waived = plan_window(plant, prices, inflow_fc, v0_plan, mu, release, z_announced, owed, psi, prev_q_plan, solver)
         for i, z in plan["z"].items():  # a release is announced only if the plan holds it
             if i <= release_notice_days and days[i] not in announced:
                 announced[days[i]] = z

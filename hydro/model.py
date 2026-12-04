@@ -1,6 +1,6 @@
 """One planning window of the hydro dispatch model (Pyomo).
 
-    max   Σ_t λ_t η q_t + μ v_H                          energy revenue + value of water left
+    max   Σ_t λ_t η q_t + μ v_H + ψ Σ_d z_d              energy revenue + value of water left + value of releases made
     s.t.  v_t = v_{t-1} + I_t − q_t − s_t       ∀t      (1) water balance (cfs·h, 1-h steps)
           v_min ≤ v_t ≤ v_max                   ∀t      (2) licensed pond range
           0 ≤ q_t ≤ q_max                       ∀t      (3) turbine capacity
@@ -13,7 +13,9 @@
 
 A release day z_d already announced, or set by a calendar, is a parameter: with none left to choose
 (6) is a required flow per hour and the model is an LP; with some it is a MILP, one binary per
-release day still open. D_p are the window's release days in period p (a week).
+release day still open. D_p are the window's release days in period p, the weeks its releases are
+owed over. ψ stands for the later release that one made now spares, in a period that runs past
+the window. Where the window holds the whole period, (7) and (8) fix the count and ψ is zero.
 
 The ramp limit (5) applies to turbine flow, not spill: when the pond is full and inflow rises
 faster than the turbines may ramp, the excess spills (licenses suspend ramp limits in high water).
@@ -34,7 +36,8 @@ class InfeasibleWindow(Exception):
     """No schedule satisfies every constraint of the window."""
 
 
-def solve_window(plant, lmp, inflow, v0, mu, release_flow=None, prev_q=None, solver="highs", announced=None, owed=()):
+def solve_window(plant, lmp, inflow, v0, mu, release_flow=None, prev_q=None, solver="highs", announced=None, owed=(),
+                 psi=None):
     """Solve one planning window of H hours.
 
     Per hour: lmp ($/MWh), forecast inflow (cfs), release_flow (cfs a release holds on its day; 0
@@ -42,7 +45,8 @@ def solve_window(plant, lmp, inflow, v0, mu, release_flow=None, prev_q=None, sol
     ($/cfs·h) and prev_q the turbine flow in the hour before the window (cfs; None for no ramp
     link). announced maps a release day of the window (day 0 is its first 24 hours) to its z_d, 1
     or 0; a release day it leaves out is still to choose, and None announces a release on every
-    one. owed holds (D_p, N_p, M_p) for each period with a day to choose.
+    one. owed holds (D_p, N_p, M_p) for each period with a day to choose, and psi maps a release
+    day to the ψ of its period ($ per release; zero where left out).
 
     Outputs: dict with q, s (cfs) and v (end-of-hour storage, cfs·h) per hour, z (release or not,
              by day with a release flow), obj ($), balance_dual (dual of the water balance,
@@ -70,6 +74,7 @@ def solve_window(plant, lmp, inflow, v0, mu, release_flow=None, prev_q=None, sol
     D_p = [days for days, _, _ in owed]      # release days of period p in the window
     N = [n for _, n, _ in owed]              # releases period p still owes
     M = [after for _, _, after in owed]      # release days of period p after the window
+    psi = {d: (psi or {}).get(d, 0.0) for d in D}  # value of a release made on day d ($)
 
     # Create model
     m = pyo.ConcreteModel()
@@ -114,8 +119,9 @@ def solve_window(plant, lmp, inflow, v0, mu, release_flow=None, prev_q=None, sol
     # (8) Nor fewer than its release days after the window can hold
     m.owed_least = pyo.Constraint(P, rule=lambda m, p: sum(m.z[d] for d in D_p[p]) >= N[p] - M[p])
 
-    # Objective: energy revenue + value of water left at the end of the window
-    m.obj = pyo.Objective(expr=sum(lmp[t] * eta * m.q[t] for t in T) + mu * m.v[H - 1], sense=pyo.maximize)
+    # Objective: energy revenue + value of water left at the end of the window + value of releases made
+    m.obj = pyo.Objective(expr=sum(lmp[t] * eta * m.q[t] for t in T) + mu * m.v[H - 1] + sum(psi[d] * m.z[d] for d in D),
+                          sense=pyo.maximize)
 
     # Solve and time model
     tstart = time.time()
@@ -126,9 +132,9 @@ def solve_window(plant, lmp, inflow, v0, mu, release_flow=None, prev_q=None, sol
     tend = time.time()
     status = str(res.solver.termination_condition)
     if "infeasible" in status.lower():
-        raise InfeasibleWindow(f"window LP {status}")
+        raise InfeasibleWindow(f"window {status}")
     if status != "optimal":
-        raise RuntimeError(f"window LP not optimal: {status}")
+        raise RuntimeError(f"window not optimal: {status}")
 
     return {
         "q": np.array([pyo.value(m.q[t]) for t in T]),

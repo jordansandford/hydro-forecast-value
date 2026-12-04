@@ -23,8 +23,9 @@ The solver is HiGHS, installed via `highspy`; no license needed.
 
 ## Data
 
-Raw data is downloaded automatically the first time it is needed and stored in `data/raw/`
-(one file per USGS gauge and per ISO-NE price node). Later runs fetch only missing dates.
+The raw data behind the results is in `data/raw/`: one file per USGS gauge and per ISO-NE price
+node, and one table of NWM forecasts. A run downloads only the dates that are not stored. USGS
+revises its recent record, so a fresh download of the same dates can differ from the stored files.
 
 - Flow: USGS Water Data API (`api.waterdata.usgs.gov/ogcapi/v0`), 15-min discharge
 - Prices: ISO-NE public day-ahead and final real-time LMP reports, by node. The real-time reports

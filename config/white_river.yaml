@@ -1,0 +1,31 @@
+# A conceptual plant: Wilder's station, pond and flow rules (config/wilder.yaml, with its sources)
+# on an unregulated river with the White River's shape and Wilder's mean inflow. Nothing upstream
+# is scheduled, so all of its inflow is forecast. Not a real plant: the model is the same at any
+# scale, so in percent it is also a plant 4.637 times smaller on the White River itself.
+
+name: white_river
+
+price:
+  iso: isone
+  node_id: 620                    # Wilder's node
+
+station:
+  q_max_cfs: 10700
+  capacity_mw: 35.6
+
+reservoir:
+  band_ft: [382.0, 384.5]
+  storage_af_per_ft: 2670
+
+flows:
+  min_flow_cfs: 675
+  ramp_cfs_per_h: 4000
+
+inflow:
+  components:
+    - name: natural               # White River at West Hartford, 690 mi², unregulated (USGS)
+      site: "01144000"
+      lag_h: 0
+      scale: 4.637                # Wilder's mean inflow over this gauge's mean flow, water years 2019-2026: 6,210 / 1,339 cfs
+      forecast: true
+      nwm_feature_id: 6084505     # NWM reach at USGS 01144000 (NWPS gauge WEHV1 crosswalk)

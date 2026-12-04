@@ -11,7 +11,8 @@ from hydro import forecasts
 from hydro.forecasts import CFS_PER_CMS, inflow_forecast, nwm_hourly
 from hydro.inputs import seasonal_mean
 from hydro.model import solve_window
-from hydro.simulate import planning_prices, projected_start, realize_day, two_settlement_revenue
+from hydro.simulate import (plan_window, planning_prices, projected_start, realize_day, release_schedule,
+                            two_settlement_revenue)
 
 
 def tiny_plant(**overrides):
@@ -65,6 +66,29 @@ def main():
     #    so the release takes 4 and the $20 hour gets the remaining 2.
     r = solve_window(tiny_plant(), [10, 20], [0, 0], v0=6, mu=0, release_flow=[4, 0])
     results += [check("release q", r["q"], [4, 2])]
+
+    # 6b. A release calendar: 4 cfs for 2 hours from 10:00 on Saturdays, in a season of 1 to 14 June.
+    #     June 2024 has Saturdays on the 1st, 8th and 15th; the 15th is out of season. 2 days × 2 h × 4 = 16.
+    june = pd.date_range("2024-05-25", "2024-06-20 23:00", freq="h")
+    flow = release_schedule({"recreation": {"season": ["06-01", "06-14"]}}, june, ["saturday"], 4, 10, 2)
+    on = flow[flow > 0].index
+    results += [check("release calendar total", flow.sum(), 16), check("release calendar days", sorted(set(on.day)), [1, 8]),
+                check("release calendar hours", sorted(set(on.hour)), [10, 11])]
+
+    # 6c. Rule hierarchy, two days of 24 hours: 6 units of water, no inflow, a release of 4 in the first
+    #     hour of each day needs 8. The second day's release gives way; the first is held and the
+    #     remaining 2 go to the $20 hour. The ramp link (limit 5, from a turbine flow of 4) is kept.
+    prices, release = np.r_[10, 20, np.full(46, 1.0)], np.r_[4, np.zeros(23), 4, np.zeros(23)]
+    plan, ramp_waived, planned = plan_window(tiny_plant(f_ramp=5), prices, np.zeros(48), 6, 0, release, prev_q=4)
+    results += [check("hierarchy release held", planned[[0, 24]], [4, 0]), check("hierarchy q", plan["q"][:2], [4, 2]),
+                check("hierarchy ramp link kept", int(ramp_waived), 0)]
+
+    # 6d. The same with the turbines at 5 in the hour before and a ramp limit of 1: stepping down 4, 3, 2, 1
+    #     needs 10 units, so the link is waived (the release can then be spilled), and the first day's
+    #     release is still held: the ramp gives way before a release does.
+    plan, ramp_waived, planned = plan_window(tiny_plant(f_ramp=1), prices, np.zeros(48), 6, 0, release, prev_q=5)
+    results += [check("hierarchy ramp link waived", int(ramp_waived), 1), check("hierarchy release still held", planned[[0, 24]], [4, 0]),
+                check("hierarchy release met", plan["q"][0] + plan["s"][0], 4)]
 
     # 7. Water balance holds in every hour of a solve.
     r = solve_window(tiny_plant(), [10, 20], [3, 1], v0=5, mu=12)

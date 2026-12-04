@@ -60,9 +60,13 @@ python -m scripts.figures config/wilder.yaml sweep --name ponds
 python -m scripts.run config/wilder.yaml --name nwm --forecast perfect persistence nwm nwm-shifted
 python -m scripts.figures config/wilder.yaml segments --name nwm
 
+# recreational releases on Saturdays of the plant's release season, beside none: the difference in
+# revenue is what the releases cost
+python -m scripts.run config/wilder.yaml --name releases --release-on none saturday
+
 # a storm week with every hour kept; then its figure
 python -m scripts.run config/wilder.yaml --start 2025-10-30 --end 2025-11-05 \
-    --forecast perfect persistence nwm --releases on --hourly
+    --forecast perfect persistence nwm --hourly
 python -m scripts.figures config/wilder.yaml hourly
 ```
 

@@ -30,8 +30,14 @@ def main():
     ap.add_argument("--end", default=BASE["end"], help="last simulated day")
     ap.add_argument("--forecast", nargs="+", default=BASE["forecast"], choices=[*FORECASTS, WHOLE_PERIOD],
                     help=f"{WHOLE_PERIOD} is one LP over the whole period, the bound a rolling plan is measured against")
-    ap.add_argument("--releases", nargs="+", default=[BASE["releases"]], choices=["on", "off"],
-                    help="recreational releases on the plant's calendar")
+    ap.add_argument("--release-on", nargs="+", default=[BASE["release_on"]],
+                    help='days of the week with a recreational release in the plant\'s season, joined by "+"; none for no releases')
+    ap.add_argument("--release-cfs", nargs="+", type=float, default=[BASE["release_cfs"]],
+                    help="flow a release holds; the plant's own if left out")
+    ap.add_argument("--release-start-h", nargs="+", type=int, default=[BASE["release_start_h"]],
+                    help="hour of the day (EST) a release starts; the plant's own if left out")
+    ap.add_argument("--release-length-h", nargs="+", type=int, default=[BASE["release_length_h"]],
+                    help="hours a release lasts; the plant's own if left out")
     ap.add_argument("--error-scale", nargs="+", type=float, default=[BASE["error_scale"]],
                     help="multiplies each forecast's error: 1 is the forecast as made, 0 perfect foresight")
     ap.add_argument("--window-days", nargs="+", type=int, default=[BASE["window_days"]])
@@ -78,13 +84,15 @@ def main():
     rivers = list(itertools.product(args.storm_scale, args.spring_storm_scale))
     for storage_days, river in itertools.product(args.storage_days, rivers):
         plant = load_plant(args.config, storage_days, inflow_cfs, *river)
-        for (settlement, lead_h, releases, window_days, forecast_days, known_days, price_days, components, mu_scale,
+        for (settlement, lead_h, release, window_days, forecast_days, known_days, price_days, components, mu_scale,
              forecast, error_scale) in itertools.product(
-                args.settlement, args.lead_h, args.releases, args.window_days, args.forecast_days, args.known_days,
+                args.settlement, args.lead_h,
+                itertools.product(args.release_on, args.release_cfs, args.release_start_h, args.release_length_h),
+                args.window_days, args.forecast_days, args.known_days,
                 args.price_days, args.forecast_components, args.mu_scale, args.forecast, args.error_scale):
             case = case_settings(plant, args.start, args.end, forecast, error_scale, window_days, forecast_days, known_days,
-                                 price_days, components, releases == "on", mu_scale, lead_h, settlement)
-            if tuple(case.values()) not in held:  # two flag values can name one case (components in another order, any error scale of perfect foresight)
+                                 price_days, components, *release, mu_scale, lead_h, settlement)
+            if tuple(case.values()) not in held:  # two flag values can name one case (components in another order, any error scale of perfect foresight, any release flow with no releases)
                 held.add(tuple(case.values()))
                 new.append((plant, case, river))
     print(f"\t{len(new)} cases to simulate, {len(held) - len(new)} already in {paths['cases'].name}", flush=True)

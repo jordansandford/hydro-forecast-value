@@ -12,7 +12,10 @@ BASE = {
     "start": "2018-10-01",                   # first simulated day; with the last, water years 2019-2026
     "end": "2026-09-30",                     # last simulated day
     "forecast": ["perfect", "persistence"],  # the cases a run compares
-    "releases": "off",                       # "on" adds the recreational releases on the plant's calendar
+    "release_on": "none",                    # days of the week with a recreational release in the plant's season, joined by "+"
+    "release_cfs": None,                     # flow a release holds; None is the plant's own
+    "release_start_h": None,                 # hour of the day (EST) a release starts; None is the plant's own
+    "release_length_h": None,                # hours a release lasts; None is the plant's own
     "error_scale": 1.0,                      # multiplies a forecast's error: a plan sees actual + this × (forecast − actual)
     "window_days": 7,                        # days each daily solve plans
     "forecast_days": 7,                      # days of the window the forecast covers

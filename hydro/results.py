@@ -12,25 +12,29 @@ import pandas as pd
 from hydro.forecasts import NWM_FORECASTS, nwm_versions, running_errors
 from hydro.inputs import day_kinds, forecast_columns, storm_windows, water_year
 from hydro.plant import CFS_H_PER_AF
-from hydro.simulate import WHOLE_PERIOD, run_rolling, run_whole_period, water_value
+from hydro.simulate import WHOLE_PERIOD, release_schedule, run_rolling, run_whole_period, water_value
 
 # The columns that identify a case in a results table.
 SETTINGS = ["plant", "start", "end", "forecast", "error_scale", "window_days", "forecast_days", "known_days", "price_days",
-            "forecast_components", "releases", "mu_scale", "storm_scale", "spring_storm_scale", "storage_days", "lead_h",
-            "settlement"]
+            "forecast_components", "release_on", "release_cfs", "release_start_h", "release_length_h", "mu_scale",
+            "storm_scale", "spring_storm_scale", "storage_days", "lead_h", "settlement"]
 # What a case shares with the perfect-foresight case it is measured against: every setting but its
 # forecast and that forecast's error.
 SHARED = [c for c in SETTINGS if c not in ("forecast", "error_scale")]
+DAYS_OF_WEEK = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 SEASONS = dict(zip([12, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], ["Dec-Feb"] * 3 + ["Mar-May"] * 3 + ["Jun-Aug"] * 3 + ["Sep-Nov"] * 3))
 
 
 def case_settings(plant, start, end, forecast, error_scale, window_days, forecast_days, known_days, price_days,
-                  forecast_components, releases, mu_scale, lead_h, settlement):
+                  forecast_components, release_on, release_cfs, release_start_h, release_length_h, mu_scale, lead_h,
+                  settlement):
     """A case as the results tables identify it: one value per column of SETTINGS.
 
     price_days None is the whole window. forecast_components is names joined by "+", or None for
     those the plant config marks; it is stored in the config's order. Perfect foresight and the
-    whole-period LP have no error to scale: theirs is stored as 1.
+    whole-period LP have no error to scale: theirs is stored as 1. release_on is days of the
+    week joined by "+", stored in the week's order, or "none"; a release's flow, start and length are
+    the plant's own where None, and stored as 0 in a case with no releases.
     """
     names = [c["name"] for c in plant["inflow"]["components"]]
     chosen = forecast_columns(plant) if forecast_components is None else forecast_components.split("+")
@@ -38,6 +42,20 @@ def case_settings(plant, start, end, forecast, error_scale, window_days, forecas
         raise ValueError(f"unknown inflow components {sorted(set(chosen) - set(names))}; the plant has {names}")
     if forecast in NWM_FORECASTS and (plant["model"]["storm_scale"], plant["model"]["spring_storm_scale"]) != (1, 1):
         raise ValueError("NWM forecasts are of the observed river, not of one with its storms scaled")
+    release_days = [] if release_on == "none" else release_on.split("+")
+    if set(release_days) - set(DAYS_OF_WEEK):
+        raise ValueError(f"unknown days of the week {sorted(set(release_days) - set(DAYS_OF_WEEK))}; use {DAYS_OF_WEEK} or none")
+    if not release_days:
+        release_cfs, release_start_h, release_length_h = 0.0, 0, 0
+    else:
+        if "recreation" not in plant:
+            raise ValueError(f"the config of {plant['name']} describes no recreational release")
+        own_start_h, own_end_h = plant["recreation"]["hours"]
+        release_cfs = float(plant["recreation"]["flow_cfs"] if release_cfs is None else release_cfs)
+        release_start_h = own_start_h if release_start_h is None else release_start_h
+        release_length_h = own_end_h - own_start_h if release_length_h is None else release_length_h
+        if release_cfs <= 0 or release_start_h < 0 or release_length_h < 1 or release_start_h + release_length_h > 24:
+            raise ValueError("a release holds a flow above zero for whole hours within one day")
     return {
         "plant": plant["name"],
         "start": str(pd.Timestamp(start).date()),
@@ -49,7 +67,10 @@ def case_settings(plant, start, end, forecast, error_scale, window_days, forecas
         "known_days": known_days,
         "price_days": window_days if price_days is None else price_days,
         "forecast_components": "+".join(n for n in names if n in chosen),
-        "releases": releases,
+        "release_on": "+".join(d for d in DAYS_OF_WEEK if d in release_days) or "none",
+        "release_cfs": release_cfs,
+        "release_start_h": release_start_h,
+        "release_length_h": release_length_h,
         "mu_scale": mu_scale,
         "storm_scale": plant["model"]["storm_scale"],
         "spring_storm_scale": plant["model"]["spring_storm_scale"],
@@ -64,21 +85,30 @@ def run_case(plant, inputs, case):
     A WHOLE_PERIOD case is one LP over the period; its other settings only name the rolling cases
     it stands beside.
 
-    Outputs: (row, daily, hourly). row holds the case's settings, its period totals and its solve
-             statistics; daily is the hourly table's daily_totals.
+    Outputs: (row, daily, hourly). row holds the case's settings, its period totals, its count of
+             days with a release due, of those on which some hour fell short of it and of those
+             whose plan gave the release up, the days whose plan gave up its ramp link, and its
+             solve statistics; daily is the
+             hourly table's daily_totals.
     """
     t_start = time.time()
+    release_days = [] if case["release_on"] == "none" else case["release_on"].split("+")
+    release_flow = release_schedule(plant, inputs.index, release_days, case["release_cfs"], case["release_start_h"],
+                                    case["release_length_h"])
     if case["forecast"] == WHOLE_PERIOD:
-        hourly, log = run_whole_period(plant, inputs, case["start"], case["end"], case["releases"])
+        hourly, log = run_whole_period(plant, inputs, case["start"], case["end"], release_flow)
     else:
         hourly, log = run_rolling(plant, inputs, case["start"], case["end"], case["forecast"], case["window_days"],
                                   case["forecast_days"], case["known_days"], case["price_days"],
-                                  case["forecast_components"].split("+"), case["releases"], case["mu_scale"],
+                                  case["forecast_components"].split("+"), release_flow, case["mu_scale"],
                                   case["lead_h"], case["settlement"], case["error_scale"])
     daily = daily_totals(hourly, log)
     row = {
         **case,
         **period_metrics(plant, inputs, daily),
+        "releases_due": int((hourly["release_flow"] > 0).resample("D").max().sum()),
+        "releases_short": int((daily["release_short_h"] > 0).sum()),
+        "releases_cancelled": int(log["release_cancelled"].sum()),
         "ramp_waived_days": int(log["ramp_waived"].sum()),
         "solves": len(log),
         "solve_ms": 1000 * log["solve_time"].mean(),

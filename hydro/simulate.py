@@ -12,11 +12,14 @@ real-time price. The schedule is fixed lead_h hours before the day starts, on th
 made then and the pond level projected then; at midnight, with the pond level measured, when
 lead_h is 0.
 
-Rule hierarchy: the pond range and minimum flow are hard; the ramp limit gives way when it
-conflicts with them. In the real-time step, forced deviations ignore the ramp. At the day
-boundary, if the turbine flow inherited from the previous day makes the window infeasible
-(e.g. turbines high, pond nearly empty, less inflow than expected), the ramp link to that
-previous hour is waived for that day only; such days are logged (ramp_waived).
+Rule hierarchy: the pond range and minimum flow are hard; a recreational release gives way to
+them, and the ramp limit to all three. In the real-time step, forced deviations ignore the ramp,
+and a release is cut short before the pond leaves its range. At the day boundary, if the turbine
+flow inherited from the previous day makes the window infeasible (e.g. turbines high, pond nearly
+empty, less inflow than expected), the ramp link to that previous hour is waived for that day
+only; if the window's releases still cannot all be met, it is planned without the latest of them.
+A release its own day's plan gives up is cancelled: the schedule is public a day ahead, so it is
+not attempted in real time. Such days are logged (ramp_waived, release_cancelled).
 """
 
 import numpy as np
@@ -41,15 +44,17 @@ def inputs_for_run(plant, start, end, window_days, lead_h):
     return build_inputs(plant, (pd.Timestamp(start) - before).normalize(), pd.Timestamp(end) + pd.Timedelta(days=window_days))
 
 
-def release_schedule(plant, index):
-    """Required recreational release flow per hour (cfs; 0 where none) from the plant's fixed calendar."""
-    recreation = plant.get("recreation")
+def release_schedule(plant, index, days_of_week, flow_cfs, start_h, length_h):
+    """Required recreational release flow per hour (cfs; 0 where none): flow_cfs for length_h hours
+    from start_h (EST) on the given days of the week (lower-case names) within the plant's season."""
     flow = pd.Series(0.0, index=index)
-    if not recreation:
+    if not days_of_week:
         return flow
-    start_h, end_h = recreation["hours"]
-    on = index.day_name().str.lower().isin(recreation["calendar"]) & (index.hour >= start_h) & (index.hour < end_h)
-    flow[on] = recreation["flow_cfs"]
+    first, last = plant["recreation"]["season"]
+    month_day = index.strftime("%m-%d")
+    in_season = (month_day >= first) & (month_day <= last)
+    on = in_season & index.day_name().str.lower().isin(days_of_week) & (index.hour >= start_h) & (index.hour < start_h + length_h)
+    flow[on] = flow_cfs
     return flow
 
 
@@ -71,6 +76,28 @@ def planning_prices(lmp, known_h, later_price):
     prices = np.array(lmp, float)
     prices[known_h:] = later_price
     return prices
+
+
+def plan_window(plant, prices, inflow_fc, v0, mu, release_flow, prev_q, solver="highs"):
+    """Solve a planning window of whole days, giving way by the rule hierarchy when no schedule
+    satisfies every rule: first the ramp link to the hour before the window, then the window's
+    releases, the latest day's first, until one does.
+
+    Outputs: (plan, whether the ramp link was waived, the release flow per hour the plan holds)
+    """
+    planned = np.array(release_flow, float)
+    by_day = planned.reshape(-1, 24)  # a view: clearing a day here clears it in planned
+    links = [prev_q] if prev_q is None else [prev_q, None]
+    while True:
+        for link in links:
+            try:
+                return solve_window(plant, prices, inflow_fc, v0, mu, planned, link, solver), link != prev_q, planned
+            except InfeasibleWindow:
+                pass
+        release_days = np.flatnonzero(by_day.any(axis=1))
+        if not len(release_days):
+            raise InfeasibleWindow("no feasible schedule for this window, its ramp link and releases waived")
+        by_day[release_days[-1]] = 0.0
 
 
 def realize_day(plant, q_plan, s_plan, inflow, v0, release_flow=None):
@@ -140,14 +167,15 @@ def two_settlement_revenue(plant, lmp_da, lmp_rt, q_plan, q):
 
 
 def run_rolling(plant, inputs, start, end, forecast, window_days, forecast_days, known_days, price_days,
-                forecast_components, releases, mu_scale, lead_h, settlement, error_scale, solver="highs"):
+                forecast_components, release_flow, mu_scale, lead_h, settlement, error_scale, solver="highs"):
     """Simulate daily rolling operation from `start` to `end` (inclusive days).
 
     inputs are those of inputs_for_run, for the longest window and lead run on them.
     forecast_components names the inflow components the forecast must predict; the others are
     known. A forecast component is planned on its seasonal mean after the window's first
     forecast_days days, a known one after its first known_days, and prices on the past year's
-    mean after the first price_days. mu_scale multiplies μ in the solves only. error_scale
+    mean after the first price_days. release_flow is the required recreational release per hour
+    of inputs (cfs; release_schedule). mu_scale multiplies μ in the solves only. error_scale
     multiplies the forecast's error (hydro.forecasts). Each day's
     schedule is fixed lead_h hours before the day starts, on the forecast made then, and its
     plan starts from the pond level projected then (the first day starts from the run's given
@@ -164,7 +192,6 @@ def run_rolling(plant, inputs, start, end, forecast, window_days, forecast_days,
         raise ValueError("price_days must be at least 1: the committed day is planned on its own prices")
     p = plant["model"]
     H = 24 * window_days
-    release_all = release_schedule(plant, inputs.index) if releases else pd.Series(0.0, index=inputs.index)
     seasonal = seasonal_inflow(plant, inputs.index) if min(forecast_days, known_days) < window_days else None
     v0, prev_q = p["v_start"], None
     today = slice(0, COMMIT_H)
@@ -182,7 +209,7 @@ def run_rolling(plant, inputs, start, end, forecast, window_days, forecast_days,
                                          lead_h + 24 * forecast_days, lead_h + 24 * known_days, seasonal,
                                          forecast_components, error_scale)
         inflow_fc = fc_from_fixing[lead_h:]
-        release_flow = release_all.loc[window.index].to_numpy()
+        required = release_flow.loc[window.index].to_numpy()
         past = past_price(inputs, t0)
         mu = mu_scale * p["eta"] * past
         prices = planning_prices(window["lmp_da"], 24 * price_days, past)
@@ -190,26 +217,24 @@ def run_rolling(plant, inputs, start, end, forecast, window_days, forecast_days,
         v0_plan, prev_q_plan = v0, prev_q
         if lead_h > 0 and day_before is not None:
             v0_plan, prev_q_plan = projected_start(plant, day_before, fc_from_fixing[:lead_h], lead_h)
-        try:
-            plan, waived = solve_window(plant, prices, inflow_fc, v0_plan, mu, release_flow, prev_q_plan, solver), False
-        except InfeasibleWindow:  # rule hierarchy: waive the ramp link to the previous day
-            plan, waived = solve_window(plant, prices, inflow_fc, v0_plan, mu, release_flow, None, solver), True
+        plan, ramp_waived, planned = plan_window(plant, prices, inflow_fc, v0_plan, mu, required, prev_q_plan, solver)
 
         inflow = window["inflow"].to_numpy()[today]
-        realized = realize_day(plant, plan["q"][today], plan["s"][today], inflow, v0, release_flow[today])
+        realized = realize_day(plant, plan["q"][today], plan["s"][today], inflow, v0, required[today])
         hourly.append(pd.DataFrame({
             "lmp_da": window["lmp_da"].to_numpy()[today], "lmp_rt": window["lmp_rt"].to_numpy()[today],
             "inflow": inflow,
-            "inflow_fc": inflow_fc[today], "release_flow": release_flow[today],
+            "inflow_fc": inflow_fc[today], "release_flow": required[today],
             "q_plan": plan["q"][today], "s_plan": plan["s"][today],
             "q": realized["q"], "s": realized["s"], "v": realized["v"],
             "forced": realized["forced"], "release_short": realized["release_short"],
         }, index=window.index[today]))
         log.append({"day": t0.date(), "mu": mu, "obj": plan["obj"], "v_end_plan": plan["v"][-1], "v0": v0, "v0_plan": v0_plan,
-                    "ramp_waived": waived, "solve_time": plan["solve_time"]})
+                    "ramp_waived": ramp_waived, "release_cancelled": bool((planned[today] < required[today]).any()),
+                    "solve_time": plan["solve_time"]})
 
         day_before = {"v0": v0, "v": realized["v"], "q_plan": plan["q"][today], "s_plan": plan["s"][today],
-                      "release_flow": release_flow[today]}
+                      "release_flow": required[today]}
         v0, prev_q = realized["v"][-1], realized["q"][-1]
 
     out = pd.concat(hourly)
@@ -223,7 +248,7 @@ def run_rolling(plant, inputs, start, end, forecast, window_days, forecast_days,
     return out, pd.DataFrame(log)
 
 
-def run_whole_period(plant, inputs, start, end, releases, solver="highs"):
+def run_whole_period(plant, inputs, start, end, release_flow, solver="highs"):
     """One LP over all of `start` to `end` (inclusive days) on actual inflow and prices, with the
     water left at the end valued as a period is scored: the most any plan can earn, which rolling
     perfect foresight is measured against. The plan is played like any committed day.
@@ -235,7 +260,7 @@ def run_whole_period(plant, inputs, start, end, releases, solver="highs"):
     window = inputs.loc[t0: pd.Timestamp(end).normalize() + pd.Timedelta(hours=23)]
     if window[["lmp_da", "inflow"]].isna().any().any():
         raise ValueError(f"incomplete data between {start} and {end}")
-    release_flow = (release_schedule(plant, window.index) if releases else pd.Series(0.0, index=window.index)).to_numpy()
+    release_flow = release_flow.loc[window.index].to_numpy()
     inflow = window["inflow"].to_numpy()
     mu = water_value(plant, inputs, window.index[-1] + pd.Timedelta(hours=1))
     plan = solve_window(plant, window["lmp_da"], inflow, p["v_start"], mu, release_flow, None, solver)
@@ -251,7 +276,8 @@ def run_whole_period(plant, inputs, start, end, releases, solver="highs"):
     out["revenue"] = out["lmp_da"] * p["eta"] * out["q"]
     assert_hard_rules(plant, out)
     log = pd.DataFrame([{"day": t0.date(), "mu": mu, "obj": plan["obj"], "v_end_plan": plan["v"][-1], "v0": p["v_start"],
-                         "v0_plan": p["v_start"], "ramp_waived": False, "solve_time": plan["solve_time"]}])
+                         "v0_plan": p["v_start"], "ramp_waived": False, "release_cancelled": False,
+                         "solve_time": plan["solve_time"]}])
     return out, log
 
 

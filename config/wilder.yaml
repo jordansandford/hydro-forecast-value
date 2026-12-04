@@ -5,6 +5,7 @@
 #   VT 401  = VT ANR 401 Certification (filed 2025-04-17)
 #   FEIS    = FERC Final Environmental Impact Statement (2026-01-30)
 #   AW 2024 = American Whitewater et al. comments to FERC (2024-05-13)
+#   AW 2025 = Appalachian Mountain Club and American Whitewater comments on the draft EIS (2025-08-28)
 #   PAD     = TransCanada Hydro Northeast, Wilder Pre-Application Document (2012-10-30)
 #   USGS    = drainage areas from the USGS site records
 #   FMF     = Fifteen Mile Falls (P-2077) LIHI recertification application (2022)
@@ -64,6 +65,9 @@ inflow:
                                             # by drainage area: (4,092 − 3,375) / 690 mi² (PAD §3.5; USGS)
 
 recreation:
-  flow_cfs: 5000                  # VT 401 Table 28 (Study 31): surfable ~4,700-6,700 cfs; taken at the dam
-  hours: [10, 14]                 # release window, hour-beginning EST, [start, end)
-  calendar: [saturday]            # fixed release days
+  # Sumner Falls, 9 miles below the dam. The release asked for there (AW 2025 p. 8): "between 10 a.m. and 2 p.m.
+  # on weekend days between Memorial Day and Columbus Day", "a total flow of up to 5000 cfs as calculated at
+  # Sumner Falls". Taken at the dam: the White River and two smaller ones join above the falls, about 2 h downstream
+  flow_cfs: 5000                  # the main wave is surfable at 4,700-6,700 cfs (VT 401 finding 413)
+  hours: [10, 14]                 # hour-beginning EST, [start, end)
+  season: ["05-30", "10-13"]      # first and last day, month-day: they hold those weekend days in every year

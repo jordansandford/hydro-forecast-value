@@ -50,11 +50,12 @@ python -m scripts.figures config/wilder.yaml years --name base
 python -m scripts.run config/wilder.yaml --name midnight --lead-h 0
 
 # sweep a setting: a flag given several values runs each, here pond sizes in days of mean inflow;
-# then the loss against pond size. A pond of more than about a day of storage needs the 30-day
-# window: on the base's 7 days a plan cannot see far enough to use it, and the result measures
-# the window, not the forecast
+# then every case's loss by kind of day, and the loss against pond size drawn from it. A pond of
+# more than about a day of storage needs the 30-day window: on the base's 7 days a plan cannot
+# see far enough to use it, and the result measures the window, not the forecast
 python -m scripts.run config/wilder.yaml --name ponds --window-days 30 --storage-days 0.1 0.5 2 10
-python -m scripts.figures config/wilder.yaml sweep --name ponds
+python -m scripts.figures config/wilder.yaml segments --name ponds
+python -m scripts.figures config/wilder.yaml pond --name ponds
 
 # the National Water Model forecast beside the other two, as published and shifted to the gauge;
 # then every case's loss by water year, kind of day, season and model version

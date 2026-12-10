@@ -1,45 +1,48 @@
 """Draw a figure or build a table from a run in results/.
 
-    hourly    price, natural inflow, outflow and pond level by hour, one line per forecast (a run
-              made with --hourly). --days cuts a few days from a longer run, --forecast names
-              the forecasts drawn, and --storm-scale draws the cases on a river with its storms
-              scaled, over the inflow as observed
-    daily     inflow by day, and the loss adding up over the run with the part in storm windows
-    months    by month of the year: mean inflow, the loss in dollars with the part in storm windows,
-              and the loss as a share of the month's revenue, each with every water year's value
+    hourly    price, the inflow that is forecast, outflow and pond level by hour, one line per
+              forecast (a run made with --hourly), each with its loss over the days shown.
+              --days cuts a few days from a longer run, --forecast names the forecasts drawn, and
+              --storm-scale draws the cases on a river with its storms scaled, over the inflow
+              as observed
     years     loss against perfect foresight by water year, with the part on storm days (a table)
     segments  loss against perfect foresight for every case of the run, over the whole period and
               split by water year, kind of day, season and, in a run with NWM, model version (a table)
     around    mean loss by day around a storm, for a few pond sizes (a table)
     storms    loss against perfect foresight by storm window, for every case of the run (a table)
-    sweep     loss against pond size: over all days, for each period, and the all-days loss
-              stacked by period; with the segments table it is drawn from. --split storm shows
-              the storm windows as one period, in a file of its own. --by names a setting the
-              run also varies and draws a line for each of its values, in the panels of --panels
-    tornado   loss for each case of the run that changes its first case, one row per setting changed
+    pond      loss against pond size, drawn from the run's table of segments. Left: the
+              persistence loss a year on all days, on storm days and on ordinary days. Right: the
+              loss on all days under each forecast of --forecast
+    sweep     loss against pond size with a line for each value of --by, a setting the run also
+              varies, drawn from the run's table of segments: a panel for each of --panels, all
+              days or a period, and with --usd a panel of a period's loss in dollars before it.
+              --split storm shows the storm windows as one period, in a file of its own
+    peaks     the pond size at which the loss peaks against the forecast error: a point
+              for the ordinary days and one for the storm days of each sweep of pond sizes in the
+              runs of --name, from their tables of segments; with the table it is drawn from
+    tornado   the persistence loss with one setting changed, as a multiple of the base case's at the
+              same pond: a row for each change of the sensitivity analysis and a mark for the
+              pond of each run of --name, the cases pooled from those runs; with its table
     window    what a planning window costs against pond size, a line per window: the persistence
               loss, with the band a scaled water value spans, and rolling perfect foresight's
               shortfall from one LP over the whole period
     bias      each forecast's flow for the committed day as a share of what arrived, for each river
               that is forecast
-    releases  what recreational releases cost against how many are owed a year, a missed one
-              counted at its value, for a calendar and for days chosen over the season: by start
-              hour under perfect foresight, and by forecast. With the table it is drawn from
-    release_psi      the two rules for ψ against the number of releases owed: what each costs above
-              the best possible, and what the forecast is worth under each
-    release_months   by month of the season, the releases a year due in each case of a run made
-              with --hourly, with the table of those due and delivered
-    release_tornado  the cost of a release for each case that changes the first release case in
-              one way, one row per setting changed
-    release_sweep    releases against pond size: what owing them adds to the persistence loss with
-              missed releases counted, a line for each way release days are set, and the share
-              of releases delivered
 
-hourly, daily, months and years use only the cases that share the first case's settings (other
-than the forecast).
+of a run with recreational releases:
+    cost      what the releases cost a year, a missed one counted at its value: against how many
+              are owed under perfect foresight, for a calendar and for days chosen over the
+              season, and by forecast. With the table it is drawn from
+    psi       the two rules for ψ against the number of releases owed: what each costs above the
+              best possible, and what the forecast is worth under each
+    terms     the cost of a release for each case that changes the first release case in one
+              way, a row for each change
+
+hourly and years use only the cases that share the first case's settings (other than the forecast).
 """
 
 import argparse
+from pathlib import Path
 
 import matplotlib.colors as mcolors
 import matplotlib.dates as mdates
@@ -49,62 +52,83 @@ import pandas as pd
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 
-from hydro.forecasts import NWM_FORECASTS, day_ahead_share, nwm_versions
-from hydro.inputs import forecast_columns, lone_storm_peaks, mean_inflow, storm_cutoff, storm_days, storms, water_year
+from hydro.forecasts import NWM_FORECASTS, day_ahead_share, nwm_versions, running_errors
+from hydro.inputs import lone_storm_peaks, mean_inflow, storm_cutoff, storm_days, storm_windows, storms, water_year
 from hydro.plant import load_plant
 from hydro.releases import release_schedule
 from hydro.results import (RELEASE, SETTINGS, daily_adjusted_revenue, loss_by_day, mean_around, paired_cases, read_cases, release_costs,
                            segment_losses, storm_losses)
-from hydro.settings import BASE, MISSED_RELEASE_USD, RESULTS
+from hydro.settings import BASE, MISSED_RELEASE_USD, RESULTS, SPRING_MONTHS
 from hydro.simulate import WHOLE_PERIOD, inputs_for_run
 
-BLUE, ORANGE, AQUA, RUST = "#2a78d6", "#eb6834", "#1baf7a", "#a8421a"
+BLUE, ORANGE, AQUA, PURPLE, RUST = "#2a78d6", "#eb6834", "#1baf7a", "#8a5cd0", "#a8421a"
+NAVY, TEAL = "#041d40", "#00698e"
 DARK, GRID, SHADE = "#52514e", "#8a8984", "#e6e5e1"
-COLORS = {"perfect": BLUE, "persistence": ORANGE, "nwm": AQUA, "nwm-shifted": "#8a5cd0"}
-LABELS = {"perfect": "Perfect / actual", "persistence": "Persistence", "nwm": "NWM", "nwm-shifted": "NWM, shifted to the gauge"}
+COLORS = {"perfect": BLUE, "persistence": ORANGE, "nwm": PURPLE, "nwm-shifted": AQUA}
+INK, MUTED = "#333538", "#6b6e70"
+LABELS = {"perfect": "Perfect foresight", "persistence": "Persistence", "nwm": "NWM uncorrected", "nwm-shifted": "NWM"}
 ALL_DAYS = "all days"
 # How a line reads in the legend for each setting a sweep can draw lines by.
 BY_LABELS = {"storm_scale": "Storms × {:g}", "spring_storm_scale": "Spring storms × {:g}", "error_scale": "Forecast error × {:g}"}
+AS_OBSERVED = ("storm_scale", "spring_storm_scale")  # the settings whose value of 1 is the river as it was
 # The periods a sweep can show, by the split of segment_losses they come from: each one's label and colour.
 SWEEP_PERIODS = {
-    "period": {"other days": ("Other days", GRID), "storms Jun-Feb": ("Storm windows, June–February", RUST),
-               "storms Mar-May": ("Storm windows, March–May", BLUE)},
-    "storm": {"other days": ("Other days", GRID), "storm windows": ("Storm windows", RUST)},
+    "period": {"other days": ("ordinary days", GRID), "storms Jun-Feb": ("June–February storm days", RUST),
+               "storms Mar-May": ("March–May storm days", BLUE)},
+    "storm": {"other days": ("ordinary days", GRID), "storm windows": ("storm days", RUST)},
 }
 # Around a storm: the pond sizes shown (days of mean inflow; None is the plant's own), and the days
 # before and after the day of peak flow.
 AROUND_PONDS = (0.1, None, 5.0)
 AROUND_DAYS = (3, 6)
-# The settings a tornado shows, top to bottom, each with its row title and how a value of it reads.
-ROWS = {"forecast_components": ("Inflow that is forecast", "{:.0%}"), "lead_h": ("Schedule fixed ahead", "{} h"),
-        "known_days": ("Dam releases known", "{} d"), "forecast_days": ("Forecast covers", "{} d"),
-        "price_days": ("Prices known", "{} d"), "settlement": ("Settlement", "{}"),
-        "window_days": ("Planning window", "{} d"), "mu_scale": ("Water value μ", "× {:g}")}
-# The settings a release tornado shows, top to bottom, each with its row title and how a value of it reads.
-RELEASE_ROWS = {"release_start_h": ("Start", "{:02.0f}:00"), "release_cfs": ("Flow", "{:,.0f} cfs"), "release_length_h": ("Length", "{:.0f} h"),
-                "release_on": ("Day", "{}"), "release_pick": ("Days chosen", "{}"), "forecast": ("Forecast", "{}")}
-TORNADO_SAME = 0.01  # points of loss within which a case counts as leaving the loss where it was
+# The sensitivity figure, top to bottom: under each theme, a row for a setting changed from the base case, with the value it takes
+# (of several, a pond shows the one that moves its loss most), how the row reads and how the base case's value reads. Components
+# forecast read as their share of mean inflow. A forecast's row is its loss over persistence's.
+SENSITIVITY = {
+    "THE RIVER": [("forecast_components", ["regulated+passumpsic+natural"], "Inflow forecast: {:.0%}", "{:.0%}"),
+                  ("known_days", [1], "Dam flows known: {} day", "{} days"),
+                  ("forecast_components", ["natural"], "Inflow forecast: {:.0%}", "{:.0%}")],
+    "THE FORECAST": [("forecast", ["nwm"], "{}", "{}"), ("forecast_days", [3], "Forecast covers: {} days", "{} days"),
+                     ("forecast_days", [10], "Forecast covers: {} days", "{} days"), ("forecast", ["nwm-shifted"], "{}", "{}")],
+    "THE MARKET": [("settlement", ["day-ahead"], "Settlement: {}", "{}"), ("lead_h", [0], "Commit: at midnight", "{} h ahead")],
+    "THE PLAN": [("window_days", [7], "Planning window: {} days", "{} days"), ("price_days", [7], "Prices known: {} days", "{} days"),
+                 ("mu_scale", [0.5, 1.5], "Water value μ: ± 50%", "η × mean price")],
+}
+SAME_MULTIPLE = 0.04  # two ponds' multiples of the base loss this close are drawn as one mark inside the other
+# The terms of a release its tornado shows, top to bottom, under their themes: each setting's title and how a value of it reads.
+RELEASE_TERMS = {"THE RELEASE": {"release_start_h": ("Start", "{:02.0f}:00"), "release_cfs": ("Flow", "{:,.0f} cfs"),
+                                 "release_length_h": ("Length", "{:.0f} h")},
+                 "THE DAYS": {"release_on": ("Day", "{}"), "release_pick": ("Days chosen", "{}")}}
 BIAS_DAYS = 31  # days in the running median of a forecast's share of the flow that arrived
 BIAS_RANGE = (0, 2)  # the shares that figure shows
+RIVERS = {"passumpsic": "Passumpsic River", "natural": "Local inflow (White River gauge)"}  # how a forecast component reads
 PAGE_WIDTH = (6.5, 5.0)  # inches: full text width of the report; vertical space is the constraint
+EXACT_TO_DAYS = 10  # a larger pond's loss is directional, the water left at the end of a plan being a large part of it: drawn dashed
+POND_TICKS = (0, 0.02, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 100)  # the pond sizes labelled; 0.05 and 50 have no room for one
+NEAR_PEAK = 0.95   # a pond counts as at the peak of the loss when its loss is at least this share of the highest
+INTERVAL_PCT = 95  # of the losses found when a run's water years are drawn again, the share a band around its loss holds
+RESAMPLES = 4000   # how many times they are drawn
+plt.rcParams.update({"font.family": "sans-serif", "font.sans-serif": ["Arial", "DejaVu Sans"], "font.size": 8.5,
+                     "axes.titlesize": 8.5, "axes.titlelocation": "left", "axes.spines.top": False, "axes.spines.right": False,
+                     "axes.edgecolor": DARK, "axes.linewidth": 0.7, "axes.labelcolor": INK, "text.color": INK, "xtick.color": DARK,
+                     "ytick.color": DARK, "xtick.major.width": 0.7, "ytick.major.width": 0.7, "xtick.minor.width": 0.5})
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("config")
     ap.add_argument("figure", choices=FIGURES)
-    ap.add_argument("--name", nargs="+", default=["scratch"], help="the run to draw from; a tornado takes several, a panel each")
+    ap.add_argument("--name", nargs="+", default=["scratch"], help="the run to draw from; a tornado or peaks takes several")
     ap.add_argument("--split", choices=SWEEP_PERIODS, default="period",
                     help="the periods a sweep shows: storm windows by season beside the other days, or (storm) as one")
-    ap.add_argument("--by", choices=SETTINGS, help="a setting a sweep's run also varies: a line for each of its values")
+    ap.add_argument("--by", choices=SETTINGS, help="the setting a sweep's run also varies: a line for each of its values")
     ap.add_argument("--panels", nargs="+", default=[ALL_DAYS], choices=[ALL_DAYS, *{p for s in SWEEP_PERIODS.values() for p in s}],
                     help="with --by, the days each panel shows: all of them, or a period of the split")
-    ap.add_argument("--stacked", action="store_true",
-                    help="a sweep as one panel, the all-days loss stacked by the period it falls in, in a file of its own")
+    ap.add_argument("--usd", action="store_true", help="a sweep's loss in a period in $ thousand a year too, in a panel before its share of revenue")
     ap.add_argument("--days", nargs=2, metavar=("FIRST", "LAST"),
                     help="the days an hourly figure shows, cut from a longer run, in a file named for the first; all of the run if left out")
     ap.add_argument("--forecast", nargs="+", choices=LABELS,
-                    help="the forecasts an hourly or a release figure shows; all of the run's if left out")
+                    help="the forecasts an hourly, pond, peaks, cost, psi or terms figure shows; all of the run's if left out")
     ap.add_argument("--storm-scale", type=float,
                     help="an hourly figure of the run's cases at this storm scale, with the inflow as observed under theirs")
     args = ap.parse_args()
@@ -112,8 +136,8 @@ def main():
     draw, rows_per, ending = FIGURES[args.figure]
     name = args.name[0]
     cases = read_cases(RESULTS / f"{name}.csv")
-    time = {"hourly": "t", "daily": "day"}[rows_per]
-    rows = pd.read_csv(RESULTS / f"{name}_{rows_per}.csv", index_col=["case", time], parse_dates=[time])
+    time = {"hourly": "t", "daily": "day"}.get(rows_per)
+    rows = time and pd.read_csv(RESULTS / f"{name}_{rows_per}.csv", index_col=["case", time], parse_dates=[time])
 
     inflow_cfs = mean_inflow(load_plant(args.config))
     own = load_plant(args.config, mean_inflow_cfs=inflow_cfs)
@@ -122,53 +146,56 @@ def main():
     inputs = inputs_for_run(own, cases["start"].min(), cases["end"].max(), cases["window_days"].max(), cases["lead_h"].max())
     path = RESULTS / f"{name}_{args.figure}{ending}"
 
-    if args.figure.startswith("release") and args.forecast:
+    if args.figure in ("cost", "psi", "terms") and args.forecast:
         cases = cases[cases["forecast"].isin(args.forecast)]
-    if args.figure in ("segments", "storms", "releases", "release_psi", "release_months"):
+    if args.figure in ("segments", "storms", "cost", "psi"):
         draw(cases, plants, inputs, rows, path)
     elif args.figure == "tornado":
-        draw([read_cases(RESULTS / f"{n}.csv") for n in args.name], inputs, path)
+        draw([read_cases(RESULTS / f"{n}.csv") for n in args.name], inputs, path, own)
     elif args.figure == "window":
         draw(cases, path, own["model"]["storage_days"])
-    elif args.figure == "release_sweep":
-        draw(cases, own, path)
-    elif args.figure == "release_tornado":
+    elif args.figure == "terms":
         draw(cases, path)
     elif args.figure == "bias":
         draw(own, inputs, cases, path)
     elif args.figure == "around":
         draw(cases, plants, inputs, rows, path, own["model"]["storage_days"])
+    elif args.figure == "peaks":
+        draw([pd.read_csv(RESULTS / f"{n}_segments.csv") for n in args.name], args.config, path, args.forecast)
+    elif args.figure == "pond":
+        draw(cases, pd.read_csv(RESULTS / f"{name}_segments.csv"), path, own, args.forecast)
     elif args.figure == "sweep":
+        if not args.by:
+            ap.error("a sweep needs --by")
         if args.split != ap.get_default("split"):
             path = path.with_stem(f"{path.stem}_{args.split}")
-        if args.by:
-            path = path.with_stem(f"{path.stem}_{args.by}")
-            plot_sweep_by(cases, plants, inputs, rows, path, RESULTS / f"{name}_segments.csv", own["model"]["storage_days"],
-                          args.split, args.by, args.panels)
-        else:
-            if args.stacked:
-                path = path.with_stem(f"{path.stem}_stacked")
-            draw(cases, plants, inputs, rows, path, RESULTS / f"{name}_segments.csv", own["model"]["storage_days"], args.split,
-                 args.stacked)
+        path = path.with_stem(f"{path.stem}_{args.by}")
+        draw(cases, pd.read_csv(RESULTS / f"{name}_segments.csv"), path, own, args.split, args.by, args.panels, args.usd)
     elif args.figure == "hourly":
         others = [c for c in SETTINGS if c not in ("forecast", "storm_scale")]
         first = cases.iloc[0]
         hours = slice(None) if args.days is None else slice(pd.Timestamp(args.days[0]), pd.Timestamp(args.days[1]) + pd.Timedelta(hours=23))
 
-        def runs_at(storm_scale):  # the run's cases on the river with its storms at this scale, in the legend's order
+        def cases_at(storm_scale):  # the run's cases on the river with its storms at this scale, in the legend's order
             at = (cases[others] == first[others]).all(axis=1) & (cases["storm_scale"] == storm_scale)
-            return {f: rows.loc[case].loc[hours] for f in args.forecast or LABELS for case in cases.index[at & (cases["forecast"] == f)]}
+            return {f: case for f in args.forecast or LABELS for case in cases.index[at & (cases["forecast"] == f)]}
 
         scale = first["storm_scale"] if args.storm_scale is None else args.storm_scale
-        runs = runs_at(scale)
-        observed = runs_at(1.0).get("perfect") if scale != 1 else None
-        if "perfect" not in runs:
+        shown = cases_at(scale)
+        if "perfect" not in shown:
             raise SystemExit("the run has no perfect-foresight case to compare against")
+        runs = {f: rows.loc[case].loc[hours] for f, case in shown.items()}
+        observed = rows.loc[cases_at(1.0)["perfect"]].loc[hours] if scale != 1 else None
+        plant = plants[cases.index[0]]
+        daily = pd.read_csv(RESULTS / f"{name}_daily.csv", index_col=["case", "day"], parse_dates=["day"])
+        days = slice(runs["perfect"].index[0].normalize(), runs["perfect"].index[-1].normalize())
+        lost = {f: loss_by_day(plant, inputs, daily.loc[shown["perfect"]], daily.loc[case]).loc[days, ["loss_usd", "perfect_usd"]].sum()
+                for f, case in shown.items() if f != "perfect"}
         if args.days:
             path = path.with_stem(f"{path.stem}_{args.days[0]}")
         if observed is not None:
             path = path.with_stem(f"{path.stem}_storms_x{scale:g}")
-        draw(plants[cases.index[0]], inputs, runs, path, observed)
+        draw(plant, inputs, runs, lost, path, observed)
     else:
         others = [c for c in SETTINGS if c != "forecast"]
         shown = cases.index[(cases[others] == cases[others].iloc[0]).all(axis=1) & (cases["forecast"] != WHOLE_PERIOD)]
@@ -179,157 +206,82 @@ def main():
     print(f"\twrote {path.relative_to(RESULTS.parent)}")
 
 
-def plot_hourly(plant, inputs, runs, path, observed=None):
+def plot_hourly(plant, inputs, runs, lost, path, observed=None):
     """Blue is perfect foresight throughout: in the inflow panel it is the actual inflow, and the
     dashed lines are the forecasts each method made when that day's schedule was fixed.
-    The inflow panel shows only the forecast (natural) part: known components such as upstream
+    The inflow panel shows only the part that is forecast: known components such as upstream
     releases are identical in every case, so subtracting them isolates the forecast error.
+    `lost` gives each forecast's loss_usd over the hours shown and the perfect_usd it is a share
+    of, for the legend. Perfect foresight's outflow is shaded under the others'. A dot on a pond
+    level is an hour the schedule could not be kept.
     Where the runs are on a river with its storms scaled, `observed` is perfect foresight on the
     observed river, and its inflow is drawn in grey under theirs.
     """
     perfect = runs["perfect"]
     t = perfect.index
     known = inputs.loc[t, [c["name"] for c in plant["inflow"]["components"] if not c["forecast"]]].sum(axis=1)
-    with plt.rc_context({"font.size": 8}):
-        fig, ax = plt.subplots(4, 1, figsize=PAGE_WIDTH, sharex=True, layout="constrained")
+    fig, ax = plt.subplots(4, 1, figsize=(PAGE_WIDTH[0], 3.4), sharex=True, layout="constrained", height_ratios=[1, 2, 2, 2])
+    price, inflow, outflow, level = ax
+    for a in ax:
+        for h in t[perfect["release_flow"] > 0]:
+            a.axvspan(h, h + pd.Timedelta(hours=1), color=SHADE, lw=0)
 
-        for a in ax:
-            for h in t[perfect["release_flow"] > 0]:
-                a.axvspan(h, h + pd.Timedelta(hours=1), color=SHADE, lw=0)
+    price.plot(t, perfect["lmp_da"], color=DARK, lw=0.9, drawstyle="steps-post")
+    price.set_ylabel("Price\n($/MWh)")  # the labels are set level, beside their panels, below
 
-        ax[0].plot(t, perfect["lmp_da"], color=DARK, lw=1, drawstyle="steps-post")
-        ax[0].set_ylabel("Day-ahead\nprice ($/MWh)")
+    if observed is not None:
+        inflow.plot(t, (observed["inflow"] - known) / 1e3, color=GRID, lw=1.1)
+    inflow.plot(t, (perfect["inflow"] - known) / 1e3, color=BLUE, lw=1.6)
+    for f, h in runs.items():
+        if f != "perfect":
+            inflow.plot(t, (h["inflow_fc"] - known) / 1e3, color=COLORS[f], lw=1.3, ls=(0, (4, 2)), drawstyle="steps-post")
+    inflow.set_ylabel("Undammed\ninflow\n(thousand cfs)")
 
-        if observed is not None:
-            ax[1].plot(t, observed["inflow"] - known, color=GRID, lw=1.1, drawstyle="steps-post")
-        ax[1].plot(t, perfect["inflow"] - known, color=BLUE, lw=1.3, drawstyle="steps-post")
+    outflow.fill_between(t, (perfect["q"] + perfect["s"]) / 1e3, step="post", color=BLUE, alpha=0.25, lw=0)
+    for f, h in reversed(runs.items()):
+        if f != "perfect":
+            outflow.plot(t, (h["q"] + h["s"]) / 1e3, color=COLORS[f], lw=1.1, drawstyle="steps-post")
+        level.plot(t, h["elev_ft"], color=COLORS[f], lw=1.6)
+        level.scatter(t[h["forced"]], h["elev_ft"][h["forced"]], color=COLORS[f], s=7, zorder=3)
+    outflow.set_ylim(0)
+    capacity = plant["model"]["q_max"]
+    if max((h["q"] + h["s"]).max() for h in runs.values()) > capacity:  # what is above the turbines' capacity is spilled
+        outflow.axhline(capacity / 1e3, color=GRID, lw=0.8, ls=":")
+        outflow.annotate("turbine capacity", (t[0], capacity / 1e3), xytext=(3, 3), textcoords="offset points", color=MUTED, fontsize=8)
         for f, h in runs.items():
             if f != "perfect":
-                ax[1].plot(t, h["inflow_fc"] - known, color=COLORS[f], lw=1.3, ls="--", drawstyle="steps-post")
-        ax[1].set_ylabel("Natural\ninflow (cfs)")
+                outflow.fill_between(t, capacity / 1e3, (h["q"] + h["s"]) / 1e3, where=h["q"] + h["s"] > capacity, step="post", color=COLORS[f],
+                                     alpha=0.3, lw=0)
+        most = max(runs.values(), key=lambda h: h["s"].sum())
+        outflow.annotate("spilled", (most["s"].idxmax(), (most["q"] + most["s"]).max() / 1e3), xytext=(8, -2), textcoords="offset points",
+                         color=MUTED, fontsize=8)
+    outflow.set_ylabel("Outflow\n(thousand cfs)")
+    for level_ft in plant["reservoir"]["band_ft"]:
+        level.axhline(level_ft, color=GRID, lw=0.8, ls=":")
+    level.set_ylabel("Pond level\n(ft)")
 
-        for f, h in runs.items():
-            ax[2].plot(t, h["q"] + h["s"], color=COLORS[f], lw=1, drawstyle="steps-post")
-        ax[2].set_ylabel("Outflow\n(cfs)")
+    level.xaxis.set_major_locator(mdates.DayLocator())
+    level.xaxis.set_major_formatter(mdates.DateFormatter("%b %-d"))
+    level.set_xlim(t[0], t[-1] + pd.Timedelta(hours=1))
+    for a in ax:
+        a.grid(axis="x", color=SHADE, lw=0.5)
+        a.set_axisbelow(True)
+        a.yaxis.label.set(rotation=0, ha="right", va="center")
+        a.yaxis.set_label_coords(-0.075, 0.5)
 
-        for level_ft in plant["reservoir"]["band_ft"]:
-            ax[3].axhline(level_ft, color=GRID, lw=0.8, ls=":")
-        for f, h in runs.items():
-            ax[3].plot(t, h["elev_ft"], color=COLORS[f], lw=1.3)
-            if h["forced"].any():
-                ax[3].scatter(t[h["forced"]], h["elev_ft"][h["forced"]], color=COLORS[f], s=9, zorder=3)
-        ax[3].set_ylabel("Pond\nlevel (ft)")
-
-        ax[3].xaxis.set_major_formatter(mdates.DateFormatter("%b %-d"))
-        ax[3].set_xlim(t[0], t[-1] + pd.Timedelta(hours=1))
-        for a in ax:
-            a.grid(alpha=0.2)
-            a.spines[["top", "right"]].set_visible(False)
-        fig.align_ylabels(ax)
-
-        key = [(Line2D([], [], color=COLORS[f], lw=1.3), LABELS[f]) for f in runs]
-        if observed is not None:
-            key.append((Line2D([], [], color=GRID, lw=1.1), "Inflow as observed"))
-        if (perfect["release_flow"] > 0).any():
-            key.append((Patch(color=SHADE), "Rec. release"))
-        key += [(Line2D([], [], color=GRID, lw=0.8, ls=":"), "Pond band"), (Line2D([], [], color=GRID, marker="o", ms=3.5, ls=""), "Forced deviation")]
-        fig.legend(*zip(*key), loc="outside upper center", ncol=-(-len(key) // 2) if len(key) > 5 else len(key), frameon=False,
-                   handlelength=1.4, handletextpad=0.5, columnspacing=1.0)
-        fig.savefig(path, dpi=300)
-        plt.close(fig)
-
-
-def plot_daily(plant, inputs, runs, path):
-    """The run as a time series, storm windows shaded. Top: inflow by day, with the part a forecast
-    must predict and the turbine capacity. Bottom: each forecast's loss against perfect foresight
-    adding up over the run, and dashed the part of it that falls in storm windows; the gap
-    between the two is the other days.
-    """
-    perfect = runs["perfect"]
-    days = perfect.index
-    daily = inputs.resample("D").mean(numeric_only=True).reindex(days)
-    storm = storm_days(plant, inputs).reindex(days, fill_value=False)
-    edges = storm.astype(int).diff().fillna(int(storm.iloc[0]))
-    windows = zip(days[edges == 1], [*days[edges == -1], days[-1] + pd.Timedelta(days=1)])
-
-    with plt.rc_context({"font.size": 8}):
-        fig, ax = plt.subplots(2, 1, figsize=(PAGE_WIDTH[0], 4.4), sharex=True, layout="constrained")
-        for first, after in windows:
-            for a in ax:
-                a.axvspan(first, after, color=SHADE, lw=0)
-        ax[0].plot(days, daily["inflow"] / 1e3, color=GRID, lw=0.7, label="Inflow")
-        ax[0].plot(days, daily[forecast_columns(plant)].sum(axis=1) / 1e3, color=BLUE, lw=0.7, label="Of which forecast")
-        ax[0].axhline(plant["model"]["q_max"] / 1e3, color=DARK, lw=0.8, ls=":", label="Turbine capacity")
-        ax[0].set_ylabel("Daily mean flow\n(thousand cfs)")
-        ax[0].legend(loc="lower right", bbox_to_anchor=(1, 1), ncols=3, frameon=False)
-        for forecast, other in runs.items():
-            if forecast == "perfect":
-                continue
-            loss = loss_by_day(plant, inputs, perfect, other)["loss_usd"] / 1e3
-            ax[1].plot(days, loss.cumsum(), color=COLORS[forecast], lw=1.4, label=f"{LABELS[forecast]}: all days")
-            ax[1].plot(days, loss.where(storm, 0.0).cumsum(), color=COLORS[forecast], lw=1, ls="--", label="in storm windows")
-        ax[1].set_ylabel("Loss so far\n($ thousand)")
-        ax[1].legend(loc="upper left", frameon=False)
-        ax[1].set_xlim(days[0], days[-1])
-        for a in ax:
-            a.grid(alpha=0.2)
-            a.spines[["top", "right"]].set_visible(False)
-        fig.legend([Patch(color=SHADE)], ["Storm window"], loc="outside lower center", frameon=False)
-        fig.savefig(path, dpi=300)
-        plt.close(fig)
-
-
-def plot_months(plant, inputs, runs, path):
-    """The year's shape, from the run's first month on, for the first forecast that is not perfect.
-    Top: mean inflow, with the part a forecast must predict and the turbine capacity. Middle: the
-    loss that falls in the month, a mean over the water years, split into storm windows and other
-    days. Bottom: that loss as a share of the month's perfect-foresight revenue, pooled over the
-    years. A dash marks each water year's own value.
-    """
-    perfect = runs["perfect"]
-    forecast = next(f for f in runs if f != "perfect")
-    by_day = loss_by_day(plant, inputs, perfect, runs[forecast])
-    days = by_day.index
-    storm = storm_days(plant, inputs).reindex(days, fill_value=False)
-    order = [(days[0].month + i - 1) % 12 + 1 for i in range(12)]
-    by_year_and_month = [water_year(days), days.month]
-    loss = by_day["loss_usd"].groupby(by_year_and_month).sum().unstack()[order] / 1e3
-    in_storms = by_day["loss_usd"].where(storm, 0.0).groupby(by_year_and_month).sum().unstack()[order] / 1e3
-    revenue = by_day["perfect_usd"].groupby(by_year_and_month).sum().unstack()[order] / 1e3
-    flows = inputs.loc[days[0]: days[-1] + pd.Timedelta(hours=23)]
-    by_month = flows.groupby(flows.index.month)
-    x = range(12)
-
-    def each_year(a, values):
-        for i, month in enumerate(order):
-            a.plot([i] * len(values), values[month], ls="", marker="_", ms=7, color=DARK, alpha=0.6,
-                   label="Each water year" if i == 0 else None)
-
-    with plt.rc_context({"font.size": 8}):
-        fig, ax = plt.subplots(3, 1, figsize=(PAGE_WIDTH[0], 5.6), sharex=True, layout="constrained", height_ratios=[1, 1.4, 1.4])
-        ax[0].bar(x, by_month["inflow"].mean()[order] / 1e3, color=GRID, width=0.7, label="Inflow")
-        ax[0].bar(x, by_month[forecast_columns(plant)].mean().sum(axis=1)[order] / 1e3, color=BLUE, width=0.7, label="Of which forecast")
-        ax[0].axhline(plant["model"]["q_max"] / 1e3, color=DARK, lw=0.8, ls=":", label="Turbine capacity")
-        ax[0].set_ylabel("Mean flow\n(thousand cfs)")
-        ax[0].legend(loc="lower right", bbox_to_anchor=(1, 1), ncols=3, frameon=False)
-
-        other = (loss - in_storms).mean()
-        ax[1].bar(x, other, color=GRID, width=0.7, label="Other days")
-        ax[1].bar(x, in_storms.mean(), bottom=other, color=RUST, width=0.7, label="Storm windows")
-        each_year(ax[1], loss)
-        ax[1].set_ylabel(f"{LABELS[forecast]} loss in the month\n($ thousand, mean of the years)")
-        ax[1].legend(loc="upper right", ncols=3, frameon=False)
-
-        ax[2].bar(x, 100 * loss.sum() / revenue.sum(), color=COLORS[forecast], width=0.7)
-        each_year(ax[2], 100 * loss / revenue)
-        ax[2].set_ylabel("Loss in the month\n(% of its revenue)")
-        ax[2].set_xticks(x, [pd.Timestamp(2001, month, 1).strftime("%b") for month in order])
-        for a in ax:
-            a.axhline(0, color=DARK, lw=0.6)
-            a.grid(axis="y", alpha=0.2)
-            a.spines[["top", "right"]].set_visible(False)
-        fig.savefig(path, dpi=300)
-        plt.close(fig)
+    usd = lambda x: f"${x / 1e3:.1f}k" if abs(x) < 1e5 else f"${x / 1e3:.0f}k"
+    reads = {f: f"{LABELS[f]}: {usd(lost[f]['loss_usd'])} less ({100 * lost[f]['loss_usd'] / lost[f]['perfect_usd']:.1f}%)" for f in lost}
+    of_all = next(iter(lost.values()))["perfect_usd"] if lost else None
+    reads["perfect"] = "The river, and perfect foresight" + (f": {usd(of_all)}" if lost else "")
+    key = [(Line2D([], [], color=COLORS[f], lw=1.6), reads[f]) for f in runs]
+    if observed is not None:
+        key.append((Line2D([], [], color=GRID, lw=1.1), "Inflow as observed"))
+    if (perfect["release_flow"] > 0).any():
+        key.append((Patch(color=SHADE), "Recreational release"))
+    fig.legend(*zip(*key), loc="outside upper left", ncol=len(key), frameon=False, handlelength=1.4, handletextpad=0.5, columnspacing=1.2,
+               borderaxespad=0)
+    fig.savefig(path, dpi=600)
+    plt.close(fig)
 
 
 def table_years(plant, inputs, runs, path):
@@ -408,57 +360,77 @@ def table_around(cases, plants, inputs, daily, path, own_days):
     print(table["loss_usd"].unstack("day").to_string(float_format=lambda x: f"{x:,.0f}"))
 
 
-def plot_sweep(cases, plants, inputs, daily, path, segments_path, own_days, split, stacked):
-    """Persistence loss against pond size, for the cases that share the first one's other settings;
-    the run's other settings are left to its tables.
-    Left: all days, as a share of perfect-foresight revenue (the period scored as one), with the
-    range across water years (each scored at its own μ).
-    Right: each period of SWEEP_PERIODS[split], as a share of that period's own revenue.
-    `stacked` draws one panel in their place: the all-days loss, stacked by the period it falls in.
-    The dotted line is the plant's own pond, of own_days days. The panels start at no loss: what
-    falls below it, a period in which persistence comes out ahead, is not drawn. The segments
-    table goes to segments_path.
+def plot_pond(cases, segments, path, plant, forecasts):
+    """Loss against pond size, for the cases that share the first one's other settings.
+    Left: the persistence loss a year on all days, on storm days and on ordinary days, each the
+    sum of its days in `segments` (the table of segment_losses), so the two kinds add up to all days.
+    Right: the loss on all days under each of `forecasts` (all but perfect foresight if None), as
+    a share of perfect-foresight revenue, the period scored as one, in the band of resampled_loss.
+    A line is dashed beyond EXACT_TO_DAYS, with its highest point up to there marked. The dotted
+    line is the plant's own pond.
     """
-    table = segment_losses(cases, plants, inputs, daily)
-    table.to_csv(segments_path, index=False)
-    fixed = [c for c in SETTINGS if c != "storage_days"]
-    first = table.iloc[0][fixed]
-    rows = table[(table[fixed] == first).all(axis=1)]
-    whole = cases[(cases[fixed] == first).all(axis=1)].set_index("storage_days")["loss_pct"].sort_index()
-    years = rows[rows["split"] == "water_year"].pivot(index="storage_days", columns="segment", values="loss_pct")
-    by_period = rows[rows["split"] == split]
-    own = by_period.pivot(index="storage_days", columns="segment", values="loss_pct")
+    fixed = [c for c in SETTINGS if c not in ("storage_days", "forecast")]
+    alike = lambda table: table[(table[fixed] == cases.iloc[0][fixed]).all(axis=1)]
+    by_segment = alike(segments)
+    days = by_segment[(by_segment["forecast"] == "persistence") & by_segment["split"].isin(["all", "storm"])]
+    usd_k = days.pivot(index="storage_days", columns="segment", values="loss_usd") / (cases["solves"].iloc[0] / 365.25) / 1e3
+    pct = alike(cases).pivot(index="storage_days", columns="forecast", values="loss_pct").drop(columns="perfect")
+    own_days = plant["model"]["storage_days"]
 
-    with plt.rc_context({"font.size": 8}):
-        fig, ax = plt.subplots(1, 1 if stacked else 2, figsize=(3.6 if stacked else PAGE_WIDTH[0], 3.8), layout="constrained",
-                               squeeze=False)
-        ax = ax[0]
-        if stacked:
-            usd = by_period.pivot(index="storage_days", columns="segment", values="loss_usd")
-            part = usd.div(usd.sum(axis=1), axis=0).mul(whole, axis=0).clip(lower=0)  # each period's part of the all-days loss
-            below = pd.Series(0.0, index=part.index)
-            for period, (label, color) in SWEEP_PERIODS[split].items():
-                ax[0].fill_between(part.index, below, below + part[period], color=color, alpha=0.6, lw=0, label=label)
-                below = below + part[period]
-            ax[0].set_title("All days, by the period the loss falls in\n(% of perfect-foresight revenue)", loc="left", fontsize=8)
-        else:
-            ax[0].fill_between(years.index, years.min(axis=1), years.max(axis=1), color=ORANGE, alpha=0.15, lw=0,
-                               label="Range across water years")
-            ax[0].plot(whole, color=ORANGE, lw=2, marker="o", ms=2.5, label="All water years")
-            ax[0].set_title("All days\n(% of perfect-foresight revenue)", loc="left", fontsize=8)
-            for period, (label, color) in SWEEP_PERIODS[split].items():
-                ax[1].plot(own[period], color=color, lw=1.6, marker="o", ms=2, label=label)
-            ax[1].set_title("Each period\n(% of that period's revenue)", loc="left", fontsize=8)
-        ax[0].set_ylabel("Persistence loss (%)")
-        handles, labels = zip(*(a.get_legend_handles_labels() for a in ax))
-        fig.legend([*sum(handles, []), Line2D([], [], color=DARK, lw=0.8, ls=":")], [*sum(labels, []), "Current pond"],
-                   loc="outside lower center", ncols=2 if stacked else 3, frameon=False)
+    fig, (left, right) = plt.subplots(1, 2, figsize=(PAGE_WIDTH[0], 2.75), layout="constrained")
+    for segment, label, color in (("all", "All days", ORANGE), ("storm windows", "Storm days", RUST), ("other days", "Ordinary days", GRID)):
+        pond_line(left, usd_k[segment], color, label, "{x:g} days", beside=segment == "all")
+    left.set_title("Persistence loss by kind of day\n($ thousand a year)")
+    for forecast in [f for f in LABELS if f in (forecasts or pct.columns) and f in pct.columns]:
+        low, high = resampled_loss(by_segment[(by_segment["forecast"] == forecast) & (by_segment["split"] == "water_year")])
+        right.fill_between(pct.index, low, high, color=COLORS[forecast], alpha=0.16, lw=0)
+        pond_line(right, pct[forecast], COLORS[forecast], LABELS[forecast], "{y:.2f}%", beside=True)
+    right.fill_between([], [], [], color=DARK, alpha=0.16, lw=0, label=f"{INTERVAL_PCT}% CI")
+    right.set_title("Loss on all days by forecast\n(% of perfect-foresight revenue)")
+    pond_axes((left, right), pct.index.max(), own_days)
+    pond_legends((left, right), plant, "upper right")
+    fig.savefig(path, dpi=600)
+    plt.close(fig)
 
-        pond_axes(ax, whole.index.max(), own_days)
-        for a in ax:
-            a.set_ylim(bottom=0)
-        fig.savefig(path, dpi=300)
-        plt.close(fig)
+
+def resampled_loss(years):
+    """How far a loss over the whole run depends on the water years the run happens to hold: the
+    loss, as a share of perfect-foresight revenue, of RESAMPLES runs made of as many water years
+    drawn from its own with replacement. `years` is one forecast's rows of segment_losses by
+    water year.
+
+    Outputs: (lower, upper) ends of the middle INTERVAL_PCT% of those losses, at each pond size
+    """
+    loss, perfect = (years.pivot(index="storage_days", columns="segment", values=column).to_numpy() for column in ("loss_usd", "perfect_usd"))
+    drawn = np.random.default_rng(0).integers(0, loss.shape[1], (RESAMPLES, loss.shape[1]))
+    losses = 100 * loss[:, drawn].sum(axis=2) / perfect[:, drawn].sum(axis=2)
+    return np.percentile(losses, [(100 - INTERVAL_PCT) / 2, (100 + INTERVAL_PCT) / 2], axis=1)
+
+
+def pond_line(ax, values, color, label, peak=None, beside=False):
+    """A line against pond size, dashed beyond EXACT_TO_DAYS. Its highest point up to there is
+    marked, and labelled with `peak` if given, a format of the point's x and y: above the point,
+    or `beside` it, up and to its left, where a label above would run into the plant's own pond."""
+    exact = values.loc[:EXACT_TO_DAYS]
+    ax.plot(exact, color=color, lw=1.8, solid_capstyle="round", label=label)
+    ax.plot(values.loc[EXACT_TO_DAYS:], color=color, lw=1.3, ls=(0, (3, 2)))
+    x, y = exact.idxmax(), exact.max()
+    ax.plot(x, y, "o", ms=5.5, color=color, mec="white", mew=1.1, zorder=4)
+    if peak:
+        ax.annotate(peak.format(x=x, y=y), (x, y), xytext=(-5 if beside else 0, 7), textcoords="offset points",
+                    ha="right" if beside else "center", va="center", fontsize=8)
+
+
+def pond_legends(ax, plant, loc):
+    """Finish each of ax, a panel of pond_lines after pond_axes: room above the lines for their
+    labels, the plant's name beside the line at its own pond, and the legend at `loc`, if any."""
+    for a in ax:
+        a.set_ylim(0, 1.2 * a.dataLim.y1)
+        a.text(1.12 * plant["model"]["storage_days"], 0.985, plant["name"].capitalize(), transform=a.get_xaxis_transform(), ha="left",
+               va="top", color=MUTED)
+        if loc:
+            a.legend(loc=loc, frameon=True, facecolor="white", edgecolor="none", framealpha=1, handlelength=1.3, borderaxespad=0.1,
+                     borderpad=0.2, labelspacing=0.25)
 
 
 def pond_axes(ax, largest_days, own_days):
@@ -466,35 +438,31 @@ def pond_axes(ax, largest_days, own_days):
     axis is even up to 0.02 days, which makes room for a plant with no pond, and from there in
     even steps per factor of ten, with a gridline at 1, 2 and 5 of each; a dotted line at the
     plant's own pond, of own_days days."""
-    ticks = [t for t in (0, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100) if t <= largest_days]
+    ticks = [t for t in POND_TICKS if t <= largest_days]
     for a in ax:
         a.set_xscale("symlog", linthresh=0.02, linscale=0.35)
         a.set_xticks(ticks, [f"{t:g}" for t in ticks])
-        a.tick_params(axis="x", labelsize=7)  # thirteen labels across half a page
+        a.set_xticks([t for t in (0.05, 50) if t <= largest_days], minor=True)
+        a.tick_params(axis="x", which="minor", length=2)
         a.set_xlim(0, 1.15 * largest_days)
-        a.minorticks_off()
-        a.set_xlabel("Storage (days of mean inflow)")
+        a.set_xlabel("Pond size (days of mean inflow)")
         a.axvline(own_days, color=DARK, lw=0.8, ls=":")
         a.axhline(0, color=DARK, lw=0.6)
-        a.grid(alpha=0.25)
-        a.spines[["top", "right"]].set_visible(False)
+        a.grid(which="both", color=SHADE, lw=0.5)
+        a.set_axisbelow(True)
 
 
-def plot_sweep_by(cases, plants, inputs, daily, path, segments_path, own_days, split, by, shown):
+def plot_sweep(cases, segments, path, plant, split, by, shown, usd):
     """Persistence loss against pond size with a line for each value of the setting `by`, among the
-    cases that share the first one's other settings. A panel for each of `shown`: ALL_DAYS, or a
-    period of SWEEP_PERIODS[split], in the measure and colour plot_sweep gives it. The base-case
-    value's line is drawn as plot_sweep draws it; a smaller value's is lighter and a larger one's
-    darker. By forecast, each forecast's loss is a line in that forecast's own colour. The panels
-    start at no loss, as plot_sweep's do. The segments table goes to segments_path.
+    cases of `segments` (the table of segment_losses) that share the first one's other settings.
+    A panel for each of `shown`: ALL_DAYS, as a share of perfect-foresight revenue; or a period of
+    SWEEP_PERIODS[split], as a share of the perfect-foresight revenue of its own days, with a
+    panel before it in $ thousand a year if `usd`. The lines are pond_line's: the base-case
+    value's in the period's colour, a smaller value's lighter and a larger one's darker. By
+    forecast, each forecast's loss is a line in that forecast's own colour.
     """
-    table = segment_losses(cases, plants, inputs, daily)
-    table.to_csv(segments_path, index=False)
     fixed = [c for c in SETTINGS if c not in ("storage_days", by)]
-    first = table.iloc[0][fixed]
-    rows = table[(table[fixed] == first).all(axis=1)]
-    looks = {ALL_DAYS: ("All days\n(% of perfect-foresight revenue)", ORANGE)}
-    looks |= {period: (f"{label}\n(% of that period's revenue)", color) for period, (label, color) in SWEEP_PERIODS[split].items()}
+    rows = segments[(segments[fixed] == segments.iloc[0][fixed]).all(axis=1)]
     by_forecast = by == "forecast"
     values = [f for f in LABELS if f in set(rows[by])] if by_forecast else sorted(rows[by].unique())
     steps = [0 if by_forecast else sum(v > BASE[by] for v in values[:i + 1]) - sum(v < BASE[by] for v in values[i:])
@@ -505,26 +473,109 @@ def plot_sweep_by(cases, plants, inputs, daily, path, segments_path, own_days, s
         mix = 0.75 * abs(step) / max(max(steps), -min(steps), 1)
         return tuple(c + mix * (end - c) for c in rgb)
 
-    with plt.rc_context({"font.size": 8}):
-        fig, ax = plt.subplots(1, len(shown), figsize=(min(PAGE_WIDTH[0], 3.6 * len(shown)), 3.8), layout="constrained",
-                               squeeze=False)
-        for a, days in zip(ax[0], shown):
-            title, color = looks[days]
-            part = rows[rows["split"] == "all"] if days == ALL_DAYS else rows[(rows["split"] == split) & (rows["segment"] == days)]
-            lines = part.pivot(index="storage_days", columns=by, values="loss_pct")
-            for value, step in zip(values, steps):
-                a.plot(lines[value].dropna(), color=COLORS[value] if by_forecast else shade(color, step), lw=1.6, marker="o",
-                       ms=2, zorder=3 - abs(step), label=LABELS[value] if by_forecast else BY_LABELS.get(by, by + " {:g}").format(value))
-            a.set_title(title, loc="left", fontsize=8)
-        ax[0, 0].set_ylabel("Loss (%)" if by_forecast else "Persistence loss (%)")
-        handles, labels = ax[0, 0].get_legend_handles_labels()
-        fig.legend([*handles, Line2D([], [], color=DARK, lw=0.8, ls=":")], [*labels, "Current pond"], loc="outside lower center",
-                   ncols=2 if len(shown) == 1 else 3, frameon=False)
-        pond_axes(ax[0], rows["storage_days"].max(), own_days)
-        for a in ax[0]:
-            a.set_ylim(bottom=0)
-        fig.savefig(path, dpi=300)
-        plt.close(fig)
+    def name(value):
+        return LABELS[value] if by_forecast else "As observed" if by in AS_OBSERVED and value == 1 else BY_LABELS.get(by, by + " {:g}").format(value)
+
+    panels = [(days, in_usd) for days in shown for in_usd in ((True, False) if usd and days != ALL_DAYS else (False,))]
+    fig, ax = plt.subplots(1, len(panels), figsize=(PAGE_WIDTH[0] * min(len(panels), 2) / 2, 2.75), layout="constrained", squeeze=False)
+    for a, (days, in_usd) in zip(ax[0], panels):
+        label, color = ("all days", ORANGE) if days == ALL_DAYS else SWEEP_PERIODS[split][days]
+        part = rows[rows["split"] == "all"] if days == ALL_DAYS else rows[(rows["split"] == split) & (rows["segment"] == days)]
+        lines = part.pivot(index="storage_days", columns=by, values="loss_usd" if in_usd else "loss_pct")
+        if in_usd:
+            lines /= 1e3 * cases["solves"].iloc[0] / 365.25
+        for value, step in reversed(list(zip(values, steps))):  # the legend from the largest value down, as the lines mostly lie
+            pond_line(a, lines[value].dropna(), COLORS[value] if by_forecast else shade(color, step), name(value))
+        unit = "$ thousand a year" if in_usd else "% of perfect-foresight revenue" + ("" if days == ALL_DAYS else " on those days")
+        a.set_title(f"{'Loss' if by_forecast else 'Persistence loss'} on {label}\n({unit})")
+    pond_axes(ax[0], rows["storage_days"].max(), plant["model"]["storage_days"])
+    inside = len(values) <= 3  # more lines than that and a legend does not fit in a panel: one under them all, in the first panel's shades
+    pond_legends(ax[0], plant, "best" if inside else None)
+    if not inside:
+        fig.legend(*ax[0, 0].get_legend_handles_labels(), loc="outside lower center", ncols=len(values), frameon=False, handlelength=1.3,
+                   columnspacing=1.2)
+    fig.savefig(path, dpi=600)
+    plt.close(fig)
+
+
+def forecast_errors(config, case):
+    """A case's mean forecast error (days of mean inflow), as running_errors measures it: on
+    ordinary days; over the storm windows, of the largest in each; and the same over the windows
+    outside spring. Storm windows are those of the river as observed."""
+    inflow_cfs = mean_inflow(load_plant(config))
+    span = case["start"], case["end"], case["window_days"], case["lead_h"]
+    observed = load_plant(config, mean_inflow_cfs=inflow_cfs)
+    windows, window = storm_windows(observed, inputs_for_run(observed, *span))
+    plant = load_plant(config, mean_inflow_cfs=inflow_cfs, storm_scale=case["storm_scale"], spring_storm_scale=case["spring_storm_scale"])
+    days = pd.date_range(case["start"], case["end"], freq="D")
+    error = running_errors(plant, inputs_for_run(plant, *span), days, case["forecast"], case["lead_h"],
+                           case["forecast_components"].split("+"), case["error_scale"]) / (24 * inflow_cfs)
+    in_window = window.reindex(days)
+    largest = error[in_window > 0].groupby(in_window).max()
+    outside_spring = ~windows.loc[largest.index, "peak_day"].dt.month.isin(SPRING_MONTHS)
+    return error[in_window == 0].mean(), largest.mean(), largest[outside_spring].mean()
+
+
+def plot_peaks(runs, config, path, forecasts):
+    """The pond size at which the loss peaks against the forecast error: a point for the ordinary
+    days and one for the storm days of each sweep of pond sizes in `runs`, each a run's table of
+    segment_losses. A sweep is the cases of a run that share its first case's settings other than
+    pond size, the forecast (one of `forecasts`, any if None) and the scales of its error and of
+    the storms; one an earlier run holds is left out. A plant's config is beside `config`.
+    The peak is the pond with the highest loss, on a bar over the ponds whose loss is at least
+    NEAR_PEAK of it. The error is forecast_errors' for those days; with
+    storms scaled, the storm days are those outside spring, whose storms are the ones scaled.
+    A sweep with its error or its storms scaled is drawn hollow. The table goes beside the figure.
+    """
+    varied = ["forecast", "error_scale", "storm_scale"]
+    fixed = [c for c in SETTINGS if c not in ("storage_days", *varied)]
+    points = {}
+    for segments in runs:
+        alike = segments[(segments[fixed] == segments.iloc[0][fixed]).all(axis=1) & segments["forecast"].isin(forecasts or LABELS)]
+        for values, sweep in alike.groupby(varied):
+            case = sweep.iloc[0]
+            if (case["plant"], *values, "ordinary days") in points:
+                continue
+            ordinary, storm, scaled_storm = forecast_errors(Path(config).with_name(f"{case['plant']}.yaml"), case)
+            storm_days_of = ("period", "storms Jun-Feb", scaled_storm) if case["storm_scale"] != 1 else ("storm", "storm windows", storm)
+            for kind, (split, segment, error) in (("ordinary days", ("storm", "other days", ordinary)), ("storm days", storm_days_of)):
+                on_days = sweep[(sweep["split"] == split) & (sweep["segment"] == segment)]
+                loss = on_days.set_index("storage_days")["loss_usd"].sort_index()
+                at_peak = loss.index[loss >= NEAR_PEAK * loss.max()]
+                points[(case["plant"], *values, kind)] = {"error_days": error, "peak_days": loss.idxmax(), "low_days": at_peak.min(),
+                                                          "high_days": at_peak.max()}
+    table = pd.DataFrame(points).T.rename_axis(["plant", *varied, "days"]).astype(float)
+    table["peak_over_error"] = table["peak_days"] / table["error_days"]
+    table.to_csv(path.with_suffix(".csv"))
+    print(table.to_string(float_format=lambda x: f"{x:.3g}"))
+    within = table["peak_over_error"].between(1, 4)
+    print(f"\t{within.sum()} of {len(table)} peaks within a factor of two of twice the error; median {table['peak_over_error'].median():.2f} times it")
+
+    fig, ax = plt.subplots(figsize=(PAGE_WIDTH[0], 3.0), layout="constrained")
+    errors = np.array([table["error_days"].min() / 2, table["error_days"].max() * 2])
+    scaled = (table.index.get_level_values("error_scale") != 1) | (table.index.get_level_values("storm_scale") != 1)
+    for kind, color in (("ordinary days", GRID), ("storm days", RUST)):
+        of_kind = table.index.get_level_values("days") == kind
+        ax.vlines(table.loc[of_kind, "error_days"], table.loc[of_kind, "low_days"], table.loc[of_kind, "high_days"], color=color, lw=1, alpha=0.6)
+        ax.plot(table.loc[of_kind & ~scaled, "error_days"], table.loc[of_kind & ~scaled, "peak_days"], "o", ms=5.5, color=color, mec="white",
+                mew=1, zorder=3, label=kind.capitalize())
+        ax.plot(table.loc[of_kind & scaled, "error_days"], table.loc[of_kind & scaled, "peak_days"], "o", ms=4.5, color="white", mec=color,
+                mew=1.4, zorder=3)
+    ax.plot([], [], "o", ms=4.5, color="white", mec=DARK, mew=1.4, label="Error or storms scaled")
+    ax.plot(errors, 2 * errors, color=DARK, lw=0.8, ls=":", label="2 × the error")
+    ax.set_xscale("log")
+    ax.set_yscale("log")
+    ax.set_xlim(*errors)
+    ax.set_ylim(table["low_days"].min() / 2, table["high_days"].max() * 2)
+    for axis in (ax.xaxis, ax.yaxis):
+        axis.set_major_formatter(lambda value, _: f"{value:g}")
+    ax.grid(color=SHADE, lw=0.5)
+    ax.set_axisbelow(True)
+    ax.set_xlabel("Forecast error (days of mean inflow)")
+    ax.set_ylabel("Pond size at which the loss peaks\n(days of mean inflow)")
+    ax.legend(loc="upper left", frameon=False, borderaxespad=0.2, labelspacing=0.25)
+    fig.savefig(path, dpi=600)
+    plt.close(fig)
 
 
 def plot_window(cases, path, own_days):
@@ -586,160 +637,128 @@ def plot_bias(plant, inputs, cases, path):
     rivers = {c["name"]: c for c in plant["inflow"]["components"]}
     names = list(next(iter(share.values())))
 
-    with plt.rc_context({"font.size": 8}):
-        fig, ax = plt.subplots(len(names), 1, figsize=(PAGE_WIDTH[0], 2.3 * len(names)), sharex=True, layout="constrained", squeeze=False)
-        for a, name in zip(ax[:, 0], names):
-            for f, shares in share.items():
-                running = shares[name].rolling(BIAS_DAYS, center=True, min_periods=BIAS_DAYS // 3)
-                a.fill_between(days, running.quantile(0.25), running.quantile(0.75), color=COLORS[f], alpha=0.2, lw=0)
-                a.plot(days, running.median(), color=COLORS[f], lw=1.4, label=LABELS[f])
-                print(f"\t{name}, {f}: median share {shares[name].median():.2f}, typical miss {100 * (shares[name] - 1).abs().median():.0f}%, "
-                      f"within a quarter of the flow on {((shares[name] - 1).abs() < 0.25).mean():.0%} of days")
-            a.axhline(1, color=DARK, lw=0.8)
-            for day in changes:
-                a.axvline(day, color=GRID, lw=0.8, ls=":")
-            a.set_ylim(*BIAS_RANGE)
-            a.set_title(f"{name.capitalize()} (USGS {rivers[name]['site']})", loc="left", fontsize=8)
-            a.grid(alpha=0.2)
-            a.spines[["top", "right"]].set_visible(False)
+    fig, ax = plt.subplots(len(names), 1, figsize=(PAGE_WIDTH[0], 2.0 * len(names)), sharex=True, layout="constrained", squeeze=False)
+    for a, name in zip(ax[:, 0], names):
+        for f, shares in share.items():
+            running = shares[name].rolling(BIAS_DAYS, center=True, min_periods=BIAS_DAYS // 3)
+            a.fill_between(days, running.quantile(0.25), running.quantile(0.75), color=COLORS[f], alpha=0.2, lw=0)
+            a.plot(days, running.median(), color=COLORS[f], lw=1.4, label=LABELS[f])
+            print(f"\t{name}, {f}: median share {shares[name].median():.2f}, typical miss {100 * (shares[name] - 1).abs().median():.0f}%, "
+                  f"within a quarter of the flow on {((shares[name] - 1).abs() < 0.25).mean():.0%} of days")
+        a.axhline(1, color=DARK, lw=0.8)
         for day in changes:
-            ax[0, 0].annotate(version[day], (day, BIAS_RANGE[1]), xytext=(3, -2), textcoords="offset points", va="top", color=DARK)
-        fig.supylabel(f"Forecast for the committed day over the flow that arrived\n({BIAS_DAYS}-day median, with the middle half of days)",
-                      fontsize=8)
-        handles, labels = ax[0, 0].get_legend_handles_labels()
-        fig.legend(handles, labels, loc="outside lower center", ncols=len(labels), frameon=False)
-        fig.savefig(path, dpi=300)
-        plt.close(fig)
+            a.axvline(day, color=GRID, lw=0.8, ls=":")
+        a.set_ylim(*BIAS_RANGE)
+        a.set_title(f"{RIVERS.get(name, name.capitalize())}, USGS {rivers[name]['site']}")
+        a.grid(color=SHADE, lw=0.5)
+        a.set_axisbelow(True)
+    for day in changes:
+        ax[0, 0].annotate(version[day], (day, BIAS_RANGE[1]), xytext=(3, -2), textcoords="offset points", va="top", color=MUTED, fontsize=8)
+    fig.supylabel(f"Forecast for the committed day over the flow that arrived\n({BIAS_DAYS}-day median, with the middle half of days)",
+                  fontsize=8.5)
+    handles, labels = ax[0, 0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="outside lower center", ncols=len(labels), frameon=False)
+    fig.savefig(path, dpi=600)
+    plt.close(fig)
 
 
-def tornado_cases(cases, inputs):
-    """The persistence cases of a run as a tornado reads them. The first is the base. Every other
-    sits in the row of the first setting of ROWS it changes, with a label that gives its value
-    there and names any other setting it changes; the components forecast read as their share of
-    mean inflow.
+def draw_changes(table, marks, xlabel, sides, base_at=1.0, log=True):
+    """A figure of one row for each change of `table`, under its theme and beside the base case's
+    value (the table's index: theme, change, base case), with a mark for each column as `marks`
+    give it: (column, marker, colour, size). The line at base_at is the base case. A row's marks
+    are joined, a lone one to that line; a later mark within SAME_MULTIPLE of the first is drawn
+    around it. `sides` name what lies left and right of the line. On a log scale the marks are
+    multiples of the base case, and otherwise dollars.
 
-    Outputs: (the base's case number, table of row and label per other case in ascending order of
-             the setting, title per row with the base's value)
+    Outputs: (the figure, its axes, the row each theme's rows are centred on)
     """
-    shown = cases[cases["forecast"] == "persistence"]
-    held = [c for c in SETTINGS if c not in ROWS and c != "forecast"]
-    if (shown[held].nunique() > 1).any():
-        raise SystemExit(f"the run varies {[c for c in held if shown[c].nunique() > 1]}, which a tornado does not show")
-    base = shown.iloc[0]
+    fig = plt.figure(figsize=(PAGE_WIDTH[0], 0.5 + 0.17 * (len(table) + 1.55 * table.index.get_level_values("theme").nunique())))
+    below = 0.43 / fig.get_figheight()  # the share of the figure under the axes, for the scale and its label
+    ax = fig.add_axes([0.47, below, 0.515, 0.99 - below])
+    across, labels_at, notes_at = ax.get_yaxis_transform(), -0.335, -0.025  # right edges of the row labels and of the base case's values
+    ax.axvline(base_at, color=GRID, lw=0.9, zorder=2)
+    first = marks[0][0]
+    y, middle = 0.0, {}
+    for theme, changes in table.groupby(level="theme", sort=False):
+        middle[theme] = y + (len(changes) + 1) / 2
+        if y:
+            ax.add_line(Line2D([-0.47 / 0.515 + 0.01, 1], [y - 0.7] * 2, transform=across, color=SHADE, lw=0.7, clip_on=False))
+        ax.text(labels_at, y, theme, transform=across, ha="right", va="center", fontweight="bold", color=TEAL)
+        for (_, change, base_label), values in changes.iterrows():
+            y += 1
+            joined = [base_at, values[first]] if len(marks) == 1 else list(values)
+            ax.plot(joined, [y] * len(joined), color=GRID, lw=1.5, alpha=0.7, zorder=3, solid_capstyle="round")
+            for column, marker, color, size in reversed(marks):
+                around = abs(values[column] - values[first]) < SAME_MULTIPLE and column != first
+                ax.plot(values[column], y, marker, ms=8 if around else size, color=color, mec="white", mew=0.7, zorder=4)
+            ax.text(labels_at, y, change, transform=across, ha="right", va="center")
+            ax.text(notes_at, y, base_label, transform=across, ha="right", va="center", color=MUTED, fontsize=8)
+        y += 1.55
+    ax.text(notes_at, 0, "base case", transform=across, ha="right", va="center", color=MUTED, fontsize=8, fontstyle="italic")
+    ax.annotate(f"← {sides[0]}", (base_at, 0), xytext=(-6, 0), textcoords="offset points", ha="right", va="center", color=MUTED)
+    ax.annotate(f"{sides[1]} →", (base_at, 0), xytext=(6, 0), textcoords="offset points", ha="left", va="center", color=MUTED)
+    ax.set_ylim(y - 1.05, -0.5)
+    ax.set_yticks([])
+    low, high = min(table.min().min(), base_at), max(table.max().max(), base_at)
+    if log:
+        ax.set_xscale("log")
+        ax.set_xlim(low / 1.15, high * 1.15)
+        ticks = [t for t in (0.25, 0.5, 1, 2, 3, 4, 8) if ax.get_xlim()[0] <= t <= ax.get_xlim()[1]]
+        ax.set_xticks(ticks, [f"{t:g}×" for t in ticks])
+        ax.minorticks_off()
+    else:
+        ax.set_xlim(max(0, low - 0.08 * (high - low)), high + 0.08 * (high - low))
+        ax.locator_params(axis="x", nbins=5)
+        ax.xaxis.set_major_formatter(lambda value, _: f"${value:,.0f}")
+    ax.spines["left"].set_visible(False)
+    ax.grid(axis="x", color=SHADE, lw=0.5)
+    ax.set_axisbelow(True)
+    ax.set_xlabel(xlabel)
+    return fig, ax, middle
+
+
+def plot_tornado(runs, inputs, path, plant):
+    """The persistence loss with one setting changed, as a multiple of the base case's loss at the
+    same pond: a row for each change of SENSITIVITY and a mark for the pond of each run's first
+    case. The base case is the first run's first persistence case; the cases are pooled from
+    `runs`, so no run need hold every change. The legend sits beside the theme whose rows reach
+    least far right. The table goes beside the figure.
+    """
+    pooled = pd.concat(runs).drop_duplicates(SETTINGS)
+    pooled = pooled[pooled["forecast"] != "perfect"]
+    base = runs[0][runs[0]["forecast"] == "persistence"].iloc[0]
+    ponds = list(dict.fromkeys(run["storage_days"].iloc[0] for run in runs))
     mean_cfs = inputs.loc[base["start"]: base["end"]].mean(numeric_only=True)
 
+    def case(pond, **change):
+        found = pooled[(pooled[SETTINGS] == pd.Series({**base[SETTINGS], "storage_days": pond, **change})).all(axis=1)]
+        if len(found) != 1:
+            raise SystemExit(f"the runs hold {len(found)} cases with a pond of {pond:g} days and {change or 'the base settings'}")
+        return found.iloc[0]
+
     def reads(setting, value):
-        if setting == "forecast_components":
-            value = mean_cfs[value.split("+")].sum() / mean_cfs["inflow"]
-        return ROWS[setting][1].format(value)
+        return LABELS[value] if setting == "forecast" else mean_cfs[value.split("+")].sum() / mean_cfs["inflow"] if setting == "forecast_components" else value
 
-    bars = []
-    for case, settings in shown.iloc[1:].sort_values(list(ROWS)).iterrows():
-        first, *rest = [c for c in ROWS if settings[c] != base[c]]
-        label = ", ".join([reads(first, settings[first])] + [f"{ROWS[c][0].lower()} {reads(c, settings[c])}" for c in rest])
-        bars.append({"case": case, "row": first, "label": label})
-    return shown.index[0], pd.DataFrame(bars).set_index("case"), {c: f"{ROWS[c][0]} ({reads(c, base[c])})" for c in ROWS}
-
-
-def draw_tornado(ax, loss, base, bars, order):
-    """One tornado on ax: for each row of `order`, bottom to top, a bar from the base's loss to
-    the lowest and the highest loss among the row's cases, each end labelled with its case. Cases
-    that leave the loss where it was are named beside the base line, in ascending order; a tick
-    marks any other case in between."""
-    for y, setting in enumerate(order):
-        row = bars[bars["row"] == setting]
-        if row.empty:
-            continue
-        values = loss[row.index]
-        low, high = min(values.min(), loss[base]), max(values.max(), loss[base])
-        ax.barh(y, high - low, left=low, height=0.55, color=BLUE)
-        named = {"left": values.idxmin() if values.min() < loss[base] - TORNADO_SAME else None,
-                 "right": values.idxmax() if values.max() > loss[base] + TORNADO_SAME else None}
-        text = {side: row.at[case, "label"] for side, case in named.items() if case is not None}
-        between = [case for case in row.index if case not in named.values()]
-        unchanged = [case for case in between if abs(values[case] - loss[base]) < TORNADO_SAME]
-        free = [side for side in ("right", "left") if side not in text]
-        if unchanged and free:
-            text[free[0]] = ", ".join(row.at[case, "label"] for case in unchanged)
-            between = [case for case in between if case not in unchanged]
-        for case in between:
-            ax.plot([values[case]] * 2, [y - 0.275, y + 0.275], color="white", lw=1)
-        if "left" in text:
-            ax.annotate(text["left"], (low, y), xytext=(-4, 0), textcoords="offset points", ha="right", va="center", color=DARK)
-        if "right" in text:
-            ax.annotate(text["right"], (high, y), xytext=(4, 0), textcoords="offset points", ha="left", va="center", color=DARK)
-    ax.axvline(loss[base], color=DARK, lw=0.8)
-    ax.grid(axis="x", alpha=0.2)
-    ax.tick_params(axis="y", length=0)
-    ax.spines[["top", "right", "left"]].set_visible(False)
-
-
-def plot_tornado(runs, inputs, path):
-    """Persistence loss over the whole period for each case that changes its run's first case,
-    one row per setting, in the order of ROWS; one panel per run, on one scale, titled with its
-    pond and its base's loss (tornado_cases, draw_tornado)."""
-    read = [tornado_cases(cases, inputs) for cases in runs]
-    order = [c for c in reversed(ROWS) if any((bars["row"] == c).any() for _, bars, _ in read)]
-    shown = pd.concat([cases.loc[[base, *bars.index], "loss_pct"] for cases, (base, bars, _) in zip(runs, read)])
-
-    with plt.rc_context({"font.size": 8}):
-        fig, ax = plt.subplots(1, len(runs), figsize=(PAGE_WIDTH[0], 0.7 + 0.36 * len(order)), sharex=True, sharey=True,
-                               layout="constrained", squeeze=False)
-        for a, cases, (base, bars, _) in zip(ax[0], runs, read):
-            draw_tornado(a, cases["loss_pct"], base, bars, order)
-            usd_k = cases.at[base, "loss_usd"] / cases.at[base, "solves"] * 365.25 / 1e3
-            a.set_title(f"Pond of {cases.at[base, 'storage_days']:.2g} days: {cases.at[base, 'loss_pct']:.2f}%, ${usd_k:.0f}k a year",
-                        loc="left", fontsize=8)
-        ax[0, 0].set_yticks(range(len(order)), [read[0][2][c] for c in order])
-        room = 0.35 * (shown.max() - shown.min())  # for the labels at the bar ends
-        ax[0, 0].set_xlim(shown.min() - room, shown.max() + room)
-        fig.supxlabel("Persistence loss (% of perfect-foresight revenue)", fontsize=8)
-        fig.savefig(path, dpi=300)
-        plt.close(fig)
-
-
-def table_release_months(cases, plants, inputs, hourly, path):
-    """Where in the season a run's releases fall (a run made with --hourly): for each case with
-    releases and each month, a year's release days, releases due and releases delivered in full,
-    written as a table beside the figure and printed as releases due by month, a row per case.
-    The figure: releases due a year by month, a bar for each way of setting release days under
-    the first case's forecast and the base ψ rule, over the release days the month holds."""
     rows = []
-    for case, settings in cases[cases["release_on"] != "none"].iterrows():
-        hours, years = hourly.loc[case], settings["solves"] / 365.25
-        can = release_schedule(plants[case], hours.index, settings["release_on"].split("+"), 1.0, 0, 1) > 0
-        days = pd.DataFrame({"release_days": can.resample("D").max(), "due": (hours["release_flow"] > 0).resample("D").max(),
-                             "short": (hours["release_short"] > 1).resample("D").max()})
-        days["delivered"] = days["due"] & ~days["short"]
-        by_month = days[["release_days", "due", "delivered"]].groupby(days.index.month).sum() / years
-        for month, a_year in by_month[by_month["release_days"] > 0].iterrows():
-            rows.append({**settings[SETTINGS], "design": release_design(settings), "month": month, **a_year})
-    table = pd.DataFrame(rows)
-    table.to_csv(path.with_suffix(".csv"), index=False)
-    varied = [c for c in ("forecast", "design", "release_psi") if table[c].nunique() > 1]
-    print(table.pivot_table(index=varied, columns="month", values="due", sort=False).round(1).to_string())
-    print("release days a year:", table.groupby("month")["release_days"].max().round(1).to_dict())
+    for theme, changes in SENSITIVITY.items():
+        for setting, values, label, base_label in changes:
+            multiples = [max((case(pond, **{setting: v})["loss_usd"] / case(pond)["loss_usd"] for v in values), key=lambda m: abs(m - 1)) for pond in ponds]
+            rows.append({"theme": theme, "change": label.format(reads(setting, values[0])), "base case": base_label.format(reads(setting, base[setting])),
+                         **dict(zip(ponds, multiples))})
+    table = pd.DataFrame(rows).set_index(["theme", "change", "base case"]).rename_axis(columns="storage_days")
+    table.to_csv(path.with_suffix(".csv"))
+    print(table.to_string(float_format=lambda x: f"{x:.2f}"))
+    print("\tbase loss:", ", ".join(f"{case(pond)['loss_pct']:.2f}% at a pond of {pond:g} days" for pond in ponds))
 
-    shown = table[(table["forecast"] == table["forecast"].iloc[0]) & table["release_psi"].isin([BASE["release_psi"], "none"])
-                  | ((table["forecast"] == table["forecast"].iloc[0]) & (table["release_period_weeks"] == 1))]
-    due = shown.drop_duplicates(["design", "month"]).pivot(index="month", columns="design", values="due")[list(dict.fromkeys(shown["design"]))]
-    days = table.groupby("month")["release_days"].max()
-    months = [m for m in due.index if days[m] >= 1]  # not a month with under one release day a year
-    with plt.rc_context({"font.size": 8}):
-        fig, ax = plt.subplots(figsize=(PAGE_WIDTH[0] / 2, 2.8), layout="constrained")
-        width = 0.8 / len(due.columns)
-        ax.bar(range(len(months)), days[months], 0.86, color="none", edgecolor=GRID, lw=0.8, ls=":", label="Release days in the month")
-        for i, (design, color) in enumerate(zip(due.columns, [GRID, AQUA, BLUE, RUST])):
-            ax.bar([m + (i - (len(due.columns) - 1) / 2) * width for m in range(len(months))], due.loc[months, design], 0.9 * width,
-                   color=color, label=design)
-        ax.set_xticks(range(len(months)), [pd.Timestamp(2024, m, 1).strftime("%b") for m in months])
-        ax.tick_params(axis="x", length=0)
-        ax.set_ylabel("Releases a year")
-        ax.grid(axis="y", alpha=0.25)
-        ax.spines[["top", "right"]].set_visible(False)
-        fig.legend(loc="outside lower center", ncols=2, frameon=False, fontsize=7)
-        fig.savefig(path, dpi=300)
-        plt.close(fig)
+    marks = list(zip(ponds, ("o", "D"), (NAVY, TEAL), (6, 5)))
+    fig, ax, middle = draw_changes(table, marks, "Loss relative to base case", ("smaller loss", "larger loss"))
+    names = [f"{plant['name'].capitalize()}'s pond" if abs(pond - plant["model"]["storage_days"]) < 1e-6 else f"{pond:g}-day pond" for pond in ponds]
+    ax.legend([Line2D([], [], marker=marker, ls="", ms=size, color=color, mec="white") for _, marker, color, size in marks],
+              [f"{name}, base {case(pond)['loss_pct']:.2f}%" for name, pond in zip(names, ponds)], loc="center right", frameon=False,
+              bbox_to_anchor=(1, middle[table.max(axis=1).groupby(level="theme").max().idxmin()]), bbox_transform=ax.get_yaxis_transform(),
+              handletextpad=0.1, labelspacing=0.2, borderaxespad=0.3)
+    fig.savefig(path, dpi=600)
+    plt.close(fig)
 
 
 def release_design(case):
@@ -808,7 +827,7 @@ def plot_releases(cases, plants, inputs, daily, path):
     season = shown[(shown["release_pick"] > 0) & (shown["release_period_weeks"] == 0)]
     among = season["release_on"].mode()[0] if len(season) else base["release_on"]
     adds_days = np.array([base["release_on"] in d.split("+") and set(d.split("+")) <= set(among.split("+")) for d in shown["release_on"]])
-    designs = {"A calendar": shown[(shown["release_pick"] == 0) & adds_days],
+    designs = {"Fixed calendar": shown[(shown["release_pick"] == 0) & adds_days],
                "Days chosen over the season": season[season["release_on"] == among]}
     weekly = shown[(shown["release_pick"] > 0) & (shown["release_period_weeks"] == 1) & (shown["release_on"] == among)]
     frontier = hindsight_frontier(release_costs(cases).assign(case=cases.index), plants, inputs, daily, base, among.split("+"))
@@ -825,43 +844,41 @@ def plot_releases(cases, plants, inputs, daily, path):
     weekly = weekly[weekly["release_start_h"] == base["release_start_h"]]
     chosen = usual["Days chosen over the season"]
     as_many = chosen[chosen["release_pick"] == chosen["release_pick"].iloc[(chosen["releases_owed"] - base["releases_owed"]).abs().argmin()]]
-    groups = {"A calendar": alike[(alike[RELEASE] == base[RELEASE]).all(axis=1)], "One a week,\nthe day chosen": weekly,
-              "Chosen over\nthe season": as_many}
+    groups = {"Fixed\ncalendar": alike[(alike[RELEASE] == base[RELEASE]).all(axis=1)], "One a week,\nthe day chosen": weekly,
+              "Days chosen\nover the season": as_many}
     forecasts = [f for f in LABELS if f in set(shown["forecast"])]
 
-    with plt.rc_context({"font.size": 8}):
-        fig, (left, right) = plt.subplots(1, 2, figsize=(PAGE_WIDTH[0], 3.6), layout="constrained", sharey=True)
-        for (design, of), style in zip(usual.items(), ["-", "--"]):
-            line(left, of[of["forecast"] == "perfect"], design == "A calendar", color=BLUE, ls=style, label=design)
-        if frontier is not None:
-            left.plot(range(1, len(frontier) + 1), frontier / 1e3, color=DARK, lw=1, ls=":", label="Best possible, the season known")
-        left.set_title("Against the number owed, under perfect foresight", loc="left", fontsize=8)
-        left.set_xlabel("Releases owed a year")
-        left.set_xlim(0)
-        left.set_ylim(0)
-        left.set_ylabel("Cost ($ thousand a year)")
-        left.legend(frameon=False, loc="upper left", fontsize=7, handlelength=2.4, borderaxespad=0.2)
+    fig, (left, right) = plt.subplots(1, 2, figsize=(PAGE_WIDTH[0], 2.9), layout="constrained", sharey=True)
+    for (design, of), style in zip(usual.items(), ["-", (0, (3, 2))]):
+        line(left, of[of["forecast"] == "perfect"], design == "Fixed calendar", color=BLUE, ls=style, label=design)
+    if frontier is not None:
+        left.plot(range(1, len(frontier) + 1), frontier / 1e3, color=DARK, lw=1, ls=":", label="Cheapest days in hindsight\n(estimate)")
+    left.set_title("Cost of releases under perfect foresight\n($ thousand a year)")
+    left.set_xlabel("Releases owed a year")
+    left.set_xlim(0)
+    left.set_ylim(0)
+    left.legend(frameon=False, loc="upper left", handlelength=2.4, borderaxespad=0.2, labelspacing=0.25)
+    left.grid(color=SHADE, lw=0.5)
 
-        width = 0.8 / len(forecasts)
-        for i, forecast in enumerate(forecasts):
-            of = [group[group["forecast"] == forecast] for group in groups.values()]
-            at = [g + (i - (len(forecasts) - 1) / 2) * width for g, cases in enumerate(of) if len(cases)]
-            paid = np.array([cases["release_cost_usd"].iloc[0] for cases in of if len(cases)]) / years / 1e3
-            missed = np.array([MISSED_RELEASE_USD * cases["releases_missed"].iloc[0] for cases in of if len(cases)]) / years / 1e3
-            right.bar(at, paid, 0.9 * width, color=COLORS[forecast], label=LABELS[forecast].split(" /")[0])
-            right.bar(at, missed, 0.9 * width, bottom=paid, color=COLORS[forecast], alpha=0.4)
-        right.set_xticks(range(len(groups)), list(groups))
-        right.tick_params(axis="x", length=0)
-        right.set_title(f"By forecast, {as_many['releases_owed'].iloc[0] / years:.0f} releases owed a year", loc="left", fontsize=8)
-        handles, labels = right.get_legend_handles_labels()
-        right.legend([*handles, Patch(color=DARK, alpha=0.4)], [*labels, f"Releases missed, at ${MISSED_RELEASE_USD:,} each"], frameon=False,
-                     loc="upper right", fontsize=7, borderaxespad=0.2)
-        for a in (left, right):
-            a.grid(axis="y", alpha=0.25)
-            a.spines[["top", "right"]].set_visible(False)
-        left.grid(axis="x", alpha=0.25)
-        fig.savefig(path, dpi=300)
-        plt.close(fig)
+    width = 0.8 / len(forecasts)
+    for i, forecast in enumerate(forecasts):
+        of = [group[group["forecast"] == forecast] for group in groups.values()]
+        at = [g + (i - (len(forecasts) - 1) / 2) * width for g, cases in enumerate(of) if len(cases)]
+        paid = np.array([cases["release_cost_usd"].iloc[0] for cases in of if len(cases)]) / years / 1e3
+        missed = np.array([MISSED_RELEASE_USD * cases["releases_missed"].iloc[0] for cases in of if len(cases)]) / years / 1e3
+        right.bar(at, paid, 0.9 * width, color=COLORS[forecast], label=LABELS[forecast])
+        right.bar(at, missed, 0.9 * width, bottom=paid, color=COLORS[forecast], alpha=0.4)
+    right.set_xticks(range(len(groups)), list(groups))
+    right.tick_params(axis="x", length=0)
+    right.set_title(f"Cost of {as_many['releases_owed'].iloc[0] / years:.0f} releases a year by forecast\n($ thousand a year)")
+    handles, labels = right.get_legend_handles_labels()
+    right.legend([*handles, Patch(color=DARK, alpha=0.4, lw=0)], [*labels, f"Missed releases, at ${MISSED_RELEASE_USD:,} each"], frameon=False,
+                 loc="upper right", borderaxespad=0.2, labelspacing=0.25)
+    right.grid(axis="y", color=SHADE, lw=0.5)
+    for a in (left, right):
+        a.set_axisbelow(True)
+    fig.savefig(path, dpi=600)
+    plt.close(fig)
 
 
 def plot_release_psi(cases, plants, inputs, daily, path):
@@ -925,93 +942,39 @@ def plot_release_psi(cases, plants, inputs, daily, path):
 
 def plot_release_tornado(cases, path):
     """The cost of one release delivered for each case that changes the base (release_cases) in
-    one of RELEASE_ROWS, one row per setting (draw_tornado). Days chosen are one a week and the
-    season's usual number in the run, among the days most often chosen from, at the base case's
-    notice and ψ."""
+    one of RELEASE_TERMS under the base's forecast, a row for each change (draw_changes), the
+    dearest of a term first. Days chosen are one a week and the season's usual number in the
+    run, among the days most often chosen from, at the base case's notice and ψ."""
     alike, base, _ = release_cases(cases)
+    alike = alike[alike["forecast"] == base["forecast"]]
     chosen = alike[(alike["release_pick"] > 0) & (alike["release_psi"] == BASE["release_psi"])
                    & (alike["release_notice_days"] == BASE["release_notice_days"]) & alike["release_period_weeks"].isin([0, 1])]
     among = chosen["release_on"].mode()[0] if len(chosen) else base["release_on"]
     chosen = chosen[chosen["release_pick"].isin([1, chosen.loc[chosen["release_period_weeks"] == 0, "release_pick"].mode().get(0, 1)])]
-    bars = []
+    terms = {term: (theme, *reads) for theme, of_theme in RELEASE_TERMS.items() for term, reads in of_theme.items()}
+    rows = []
     for case, settings in alike.drop(index=base.name).iterrows():
-        changed = [c for c in RELEASE_ROWS if settings[c] != base[c] and not (c == "release_on" and settings["release_pick"])]
+        changed = [c for c in terms if settings[c] != base[c] and not (c == "release_on" and settings["release_pick"])]
         if len(changed) != 1 or (settings["release_pick"] and (case not in chosen.index or settings["release_on"] != among)):
             continue
-        row = changed[0]
-        label = (release_design(settings) if row in ("release_on", "release_pick")
-                 else LABELS[settings[row]].split(" /")[0] if row == "forecast" else RELEASE_ROWS[row][1].format(settings[row]))
-        bars.append({"case": case, "row": row, "label": label})
-    bars = pd.DataFrame(bars).set_index("case")
-    order = [c for c in reversed(RELEASE_ROWS) if (bars["row"] == c).any()]
-    reads = {"release_on": release_design(base), "release_pick": "none", "forecast": LABELS[base["forecast"]].split(" /")[0].lower()}
-    each = alike.loc[[base.name, *bars.index], "release_usd_each"]
-
-    with plt.rc_context({"font.size": 8}):
-        fig, ax = plt.subplots(figsize=(PAGE_WIDTH[0], 0.7 + 0.36 * len(order)), layout="constrained")
-        draw_tornado(ax, alike["release_usd_each"], base.name, bars, order)
-        ax.set_yticks(range(len(order)), [f"{RELEASE_ROWS[c][0]} ({reads[c] if c in reads else RELEASE_ROWS[c][1].format(base[c])})" for c in order])
-        room = 0.35 * (each.max() - each.min())  # for the labels at the bar ends
-        ax.set_xlim(each.min() - room, each.max() + room)
-        ax.set_xticks([tick for tick in ax.get_xticks() if 0 <= tick <= each.max() + room])
-        ax.set_title(f"A release on the base calendar: ${base['release_usd_each']:,.0f}", loc="left", fontsize=8)
-        ax.set_xlabel("Cost of a release delivered ($)")
-        fig.savefig(path, dpi=300)
-        plt.close(fig)
+        term = changed[0]
+        theme, title, reads = terms[term]
+        designed = term in ("release_on", "release_pick")
+        rows.append({"theme": theme, "change": f"{title}: {release_design(settings) if designed else reads.format(settings[term])}",
+                     "base case": "none" if term == "release_pick" else release_design(base) if designed else reads.format(base[term]),
+                     "term": list(terms).index(term), "usd": settings["release_usd_each"]})
+    table = pd.DataFrame(rows).sort_values(["term", "usd"], ascending=[True, False]).set_index(["theme", "change", "base case"])[["usd"]]
+    fig, _, _ = draw_changes(table, [("usd", "o", NAVY, 6)], f"Cost of a release delivered (${base['release_usd_each']:,.0f} on the base calendar)",
+                             ("cheaper", "costlier"), base_at=base["release_usd_each"], log=False)
+    fig.savefig(path, dpi=600)
+    plt.close(fig)
 
 
-def plot_release_sweep(cases, plant, path):
-    """Releases against pond size, for the cases with the first release case's flow, start and
-    length and the base case's notice and ψ, and the ways of setting release days that are run at
-    every pond size. Left: what owing releases adds to the persistence loss, a release missed
-    beyond perfect foresight's counted at MISSED_RELEASE_USD. Right: the share of the releases
-    owed that are delivered in full, by forecast. A line style for each way; a dashed line at the
-    pond that holds one release."""
-    table = release_costs(cases)
-    first = table[table["release_on"] != "none"].iloc[0]
-    same = ["release_cfs", "release_start_h", "release_length_h"]
-    plain = table[same].isin([0]).all(axis=1) | ((table[same] == first[same]).all(axis=1) & table["release_psi"].isin([BASE["release_psi"], "none"])
-                                                 & table["release_notice_days"].isin([BASE["release_notice_days"], 0]))
-    table = table[plain].assign(design=lambda t: [("No releases" if c["release_on"] == "none" else release_design(c)) for _, c in t.iterrows()])
-    table["delivered_pct"] = 100 * table["releases_delivered"] / table["releases_owed"]
-    ponds = table.groupby("design")["storage_days"].nunique()
-    designs = [d for d in dict.fromkeys(table["design"]) if ponds[d] == ponds.max() and d != "No releases"]
-    years = first["solves"] / 365.25
-    persistence = table[table["forecast"] == "persistence"].set_index(["design", "storage_days"])
-    lost = (persistence["loss_usd"] + persistence["missed_usd"]).unstack("design")
-    one_release = first["release_cfs"] * first["release_length_h"] / (24 * plant["model"]["mean_inflow_cfs"])
-
-    with plt.rc_context({"font.size": 8}):
-        fig, (left, right) = plt.subplots(1, 2, figsize=(PAGE_WIDTH[0], 3.8), layout="constrained")
-        for design, style in zip(designs, ["-", "--", ":"]):
-            left.plot((lost[design] - lost["No releases"]).dropna() / years / 1e3, color=ORANGE, ls=style, lw=1.6, marker="o", ms=2, label=design)
-        left.set_title(f"Added to the persistence loss by owing releases,\na missed release at ${MISSED_RELEASE_USD:,}", loc="left", fontsize=8)
-        left.set_ylabel("$ thousand a year")
-        for forecast in [f for f in LABELS if f in set(table["forecast"])]:
-            for design, style in zip(designs, ["-", "--", ":"]):
-                delivered = table[(table["forecast"] == forecast) & (table["design"] == design)].set_index("storage_days")["delivered_pct"].sort_index()
-                right.plot(delivered, color=COLORS[forecast], ls=style, lw=1.6, marker="o", ms=2, label=f"{LABELS[forecast].split(' /')[0]}: {design}")
-        right.set_title("Releases delivered in full\n(% of those owed)", loc="left", fontsize=8)
-        right.set_ylim(0, 102)
-        pond_axes((left, right), table["storage_days"].max(), plant["model"]["storage_days"])
-        for a in (left, right):
-            a.axvline(one_release, color=DARK, lw=0.8, ls="--")
-        handles, labels = right.get_legend_handles_labels()
-        fig.legend([*handles, Line2D([], [], color=DARK, lw=0.8, ls=":"), Line2D([], [], color=DARK, lw=0.8, ls="--")],
-                   [*labels, "Current pond", "A pond that holds one release"], loc="outside lower center", ncols=3, frameon=False, fontsize=7)
-        fig.savefig(path, dpi=300)
-        plt.close(fig)
-
-
-FIGURES = {"hourly": (plot_hourly, "hourly", ".png"), "daily": (plot_daily, "daily", ".png"),
-           "months": (plot_months, "daily", ".png"),
-           "years": (table_years, "daily", ".csv"), "segments": (table_segments, "daily", ".csv"),
-           "storms": (table_storms, "daily", ".csv"), "around": (table_around, "daily", ".csv"),
-           "sweep": (plot_sweep, "daily", ".png"), "tornado": (plot_tornado, "daily", ".png"),
-           "window": (plot_window, "daily", ".png"), "bias": (plot_bias, "daily", ".png"),
-           "releases": (plot_releases, "daily", ".png"), "release_tornado": (plot_release_tornado, "daily", ".png"),
-           "release_sweep": (plot_release_sweep, "daily", ".png"), "release_psi": (plot_release_psi, "daily", ".png"),
-           "release_months": (table_release_months, "hourly", ".png")}
+FIGURES = {"hourly": (plot_hourly, "hourly", ".png"), "years": (table_years, "daily", ".csv"), "segments": (table_segments, "daily", ".csv"),
+           "storms": (table_storms, "daily", ".csv"), "around": (table_around, "daily", ".csv"), "pond": (plot_pond, None, ".png"),
+           "sweep": (plot_sweep, None, ".png"), "peaks": (plot_peaks, None, ".png"), "tornado": (plot_tornado, None, ".png"),
+           "window": (plot_window, None, ".png"), "bias": (plot_bias, None, ".png"), "cost": (plot_releases, "daily", ".png"),
+           "psi": (plot_release_psi, "daily", ".png"), "terms": (plot_release_tornado, None, ".png")}
 
 
 if __name__ == "__main__":

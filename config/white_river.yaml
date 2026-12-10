@@ -6,7 +6,6 @@
 name: white_river
 
 price:
-  iso: isone
   node_id: 620                    # Wilder's node
 
 station:

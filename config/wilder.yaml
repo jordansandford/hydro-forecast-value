@@ -10,10 +10,8 @@
 #   USGS    = drainage areas from the USGS site records
 
 name: wilder
-ferc_project: P-1892
 
 price:
-  iso: isone
   node_id: 620                    # UN.WILDER 13.8WILD (two spaces in the name: filter by ID)
 
 station:

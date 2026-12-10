@@ -1,0 +1,4 @@
+forecast,days,hours,ramp_waived_days,off_schedule_h,over_ramp_h,spill_held_h
+perfect,2922,70128,0,0,0,1122
+persistence,2922,70128,4,2997,495,7232
+nwm-shifted,2922,70128,2,2159,378,5034

@@ -27,7 +27,7 @@ reservoir:
 
 flows:
   min_flow_cfs: 675               # current license minimum, or inflow if less (VT 401)
-  ramp_cfs_per_h: 4000            # turbine flow; spill exempt. Between the p95 (2,850) and p99 (4,790) of the observed
+  ramp_cfs_per_h: 4000            # turbine flow; spill exempt. Between the p95 (2,730) and p99 (4,690) of the observed
                                   # hourly change in outflow, water years 2019-2026 (scripts/check_inputs.py)
 
 inflow:

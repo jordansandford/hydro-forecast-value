@@ -16,8 +16,7 @@ from hydro.settings import BASE, RESULTS, SPRING_MONTHS
 
 BLUE, ORANGE, GRAY = "#2a78d6", "#eb6834", "#8a8984"
 
-SEASON = range(6, 11)                 # Jun-Oct, for the summer forecast-share statistic
-MELT_MONTHS = (3, 4, 5)               # left out of the storm statistic: melt keeps every component high
+SUMMER_MONTHS = range(6, 11)          # Jun-Oct, for the summer forecast-share statistic
 ALIGN_LAGS_H = range(0, 25)           # shifts tried when lining up a gauge with the one it is taken out of
 STORM_SCALE = 2.0                     # the storm scale at which the scaled river is held against the observed one
 
@@ -37,23 +36,27 @@ def main():
     summarize(inputs, forecast_cols)
     report_known_in_storms(plant, inputs)
     report_scaled_storms(plant, inputs)
-    taken_out = {name for c in plant["inflow"]["components"] for name in c.get("less", [])}
     report_taken_out(plant, inputs, args.start, args.end)
+    if "outflow_obs" not in inputs:
+        print("\tno validation gauges in the config: the checks against observed outflow are skipped")
+        return
+
+    taken_out = {name for c in plant["inflow"]["components"] for name in c.get("less", [])}
     for c in plant["inflow"]["components"]:
         if c["forecast"] and c["name"] not in taken_out:  # a component taken out of another does not move the total
-            print(f"\tscale of {c['name']}: {fitted_scale(inputs, plant, c['name']):.4f} balances volumes, config {c['scale']}")
-            print("\t  by water year: " + ", ".join(f"{year} {fitted_scale(g, plant, c['name']):.2f}"
+            print(f"\tscale of {c['name']}: {fitted_scale(plant, inputs, c['name']):.4f} balances volumes, config {c['scale']}")
+            print("\t  by water year: " + ", ".join(f"{year} {fitted_scale(plant, g, c['name']):.2f}"
                                                     for year, g in inputs.groupby(water_year(inputs.index))))
 
-    daily = check_balance(inputs, plant)
+    daily = check_balance(plant, inputs)
     daily.to_csv(RESULTS / "data_check_daily_balance.csv")
-    report_balance(daily, plant)
+    report_balance(plant, daily)
 
     ramp = inputs["outflow_obs"].diff().abs()
     print(f"\tobserved hourly change in outflow (cfs/h): p95 {ramp.quantile(0.95):,.0f}, "
           f"p99 {ramp.quantile(0.99):,.0f}, max {ramp.max():,.0f}; config ramp {plant['model']['f_ramp']:,.0f}")
 
-    plot(daily, plant)
+    plot(plant, daily)
     print("\twrote results/data_check.png")
 
 
@@ -64,7 +67,7 @@ def summarize(inputs, forecast_cols):
     print(f"\tapproved hours: {inputs['approved'].mean():.1%}")
     ok = inputs["inflow"].notna()
     share = inputs.loc[ok, "forecastable"].mean() / inputs.loc[ok, "inflow"].mean()
-    summer = ok & inputs.index.month.isin(SEASON)
+    summer = ok & inputs.index.month.isin(SUMMER_MONTHS)
     share_s = inputs.loc[summer, "forecastable"].mean() / inputs.loc[summer, "inflow"].mean()
     print(f"\tforecast share of inflow ({'+'.join(forecast_cols)}): all {share:.1%}, Jun-Oct {share_s:.1%}")
     print("\thours without data by water year:")
@@ -82,7 +85,7 @@ def report_known_in_storms(plant, inputs):
     known = [n for n in names if n not in forecast_columns(plant)]
     daily = inputs[names].resample("D").mean()
     above = daily - seasonal_inflow(plant, daily.index)
-    rest = ~daily.index.month.isin(MELT_MONTHS)
+    rest = ~daily.index.month.isin(SPRING_MONTHS)  # left out: melt keeps every component high
     storm = storm_days(plant, inputs).reindex(daily.index, fill_value=False) & rest
     surplus = above[storm].clip(lower=0).sum()
     follows = above[known].sum(axis=1).corr(above[forecast_columns(plant)].sum(axis=1))
@@ -134,7 +137,7 @@ def report_taken_out(plant, inputs, start, end):
                   f"{name} is {inputs[name].mean() / (inputs[name].mean() + left.mean()):.0%} of the gauge's mean flow")
 
 
-def fitted_scale(inputs, plant, name):
+def fitted_scale(plant, inputs, name):
     """Scale of one inflow component that makes mean inflow equal mean observed outflow, with the
     other components as configured, over the hours where every series is present."""
     scale = next(c["scale"] for c in plant["inflow"]["components"] if c["name"] == name)
@@ -144,7 +147,7 @@ def fitted_scale(inputs, plant, name):
     return scale * unexplained.mean() / inputs.loc[ok, name].mean()
 
 
-def report_balance(daily, plant):
+def report_balance(plant, daily):
     r = daily["resid"]
     cap = plant["model"]["v_max"] / 24
     print(f"\tdaily residual (inflow - outflow, cfs): signed mean {r.mean():,.0f}; "
@@ -155,7 +158,7 @@ def report_balance(daily, plant):
     print("\tmonthly mean residual (cfs): " + ", ".join(f"{i}:{v:,.0f}" for i, v in m.items()))
 
 
-def plot(daily, plant):
+def plot(plant, daily):
     cap = plant["model"]["v_max"] / 24
     daily = daily.asfreq("D")  # gaps show as breaks, not straight lines
     fig, ax = plt.subplots(3, 1, figsize=(10, 9))
@@ -187,7 +190,7 @@ def plot(daily, plant):
     fig.savefig(RESULTS / "data_check.png", dpi=150)
 
 
-def check_balance(inputs, plant):
+def check_balance(plant, inputs):
     """Daily water balance of the inflow decomposition against observed outflow.
 
     If the inflow is right, daily mean (inflow − outflow) is the pond's storage change

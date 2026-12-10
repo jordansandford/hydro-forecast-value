@@ -12,10 +12,3 @@ __pycache__/
 # Editors
 .vscode/
 .idea/
-
-# Private course material: local reference only, never committed
-context/
-
-# Personal working files: local only
-PLAN.md
-CLAUDE.local.md

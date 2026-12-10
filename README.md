@@ -57,36 +57,27 @@ python -m scripts.run config/wilder.yaml --name ponds --window-days 30 --storage
 python -m scripts.figures config/wilder.yaml segments --name ponds
 python -m scripts.figures config/wilder.yaml pond --name ponds
 
-# the National Water Model forecast beside the other two, as published and shifted to the gauge;
-# then every case's loss by water year, kind of day, season and model version
-python -m scripts.run config/wilder.yaml --name nwm --forecast perfect persistence nwm nwm-shifted
-python -m scripts.figures config/wilder.yaml segments --name nwm
-
-# recreational releases on Saturdays of the plant's release season, beside none: the difference in
-# revenue is what the releases cost
-python -m scripts.run config/wilder.yaml --name releases --release-on none saturday
-
-# release days the plan chooses, each announced three days ahead. --release-on names the days a
-# release may fall on, --release-pick how many each period owes, and --release-period-weeks how long
-# a period is: 1 is each week, 4 each four weeks from the week the season starts in, 0 the whole
-# season. Here one a week on Saturday or Sunday, then twenty over the season on any of them
-python -m scripts.run config/wilder.yaml --name releases --release-on saturday+sunday --release-pick 1 \
-    --release-notice-days 3
-python -m scripts.run config/wilder.yaml --name releases --release-on saturday+sunday --release-pick 20 \
-    --release-period-weeks 0 --release-notice-days 3
-
 # a storm week with every hour kept; then its figure
-python -m scripts.run config/wilder.yaml --start 2025-10-30 --end 2025-11-05 \
-    --forecast perfect persistence nwm --hourly
+python -m scripts.run config/wilder.yaml --start 2025-10-30 --end 2025-11-05 --hourly
 python -m scripts.figures config/wilder.yaml hourly
 ```
 
 The base case is in `hydro/settings.py`, one line per setting; `python -m scripts.run -h` and
 `python -m scripts.figures -h` list the flags and the figures. Flags given several values are
-crossed. A run prints its table and writes `results/<name>.csv` (one row per case) and
-`results/<name>_daily.csv`; `--hourly` adds `results/<name>_hourly.csv`. Running a name again adds
-the cases it does not hold yet and keeps the rest; `--overwrite` starts it afresh. Without `--name`
-the name is `scratch`, which the next run replaces. Cases run side by side, one per processor core.
+crossed. A run prints its table and writes `results/<name>.csv` (one row per case, with every
+setting that identifies it) and `results/<name>_daily.csv.gz` (one row per case and day);
+`--hourly` adds `results/<name>_hourly.csv.gz`. A table or figure drawn from a run is
+`results/<name>_<figure>`. Running a name again adds the cases it does not hold yet and keeps the
+rest; `--overwrite` starts it afresh. Without `--name` the name is `scratch`, which the next run
+replaces. Cases run side by side, one per processor core.
+
+## The study
+
+`scripts/study.sh` holds every call behind the report: the runs, then the tables and the figures
+drawn from them. The runs are stored in `results/`, so `sh scripts/study.sh` simulates nothing and
+redraws the tables and figures in a few minutes. With `results/` empty it is the whole study, hours
+of solving on every core; its `runs` table counts the cases, solves and solve time.
+`RUN=echo sh scripts/study.sh` lists the runs without making them.
 
 ## Layout
 
@@ -102,7 +93,7 @@ hydro/                library code
   releases.py         recreational releases: their calendar, what each period owes, and the value of one made now
   simulate.py         rolling-horizon operation and real-time step
   results.py          a run's tables of cases and days, and the scoring that compares cases
-scripts/              run.py (simulate cases), figures.py, and the checks; logic lives in hydro/
+scripts/              run.py (simulate cases), figures.py, study.sh (every call behind the report) and the checks; logic lives in hydro/
 data/raw/             downloaded data
 results/              tables and figures, named after the run they come from
 ```

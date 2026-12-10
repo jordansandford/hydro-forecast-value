@@ -1,10 +1,10 @@
 """Simulate one plant over one period, for every combination of the list-valued flags. A flag left
 out takes its base-case value from hydro/settings.py.
 
-A run is results/<name>.csv (one row per case) and results/<name>_daily.csv (one row per case and
-day); --hourly adds results/<name>_hourly.csv. Running a name again adds the cases it does not
-hold and leaves the others as they are; --overwrite starts it afresh. The default name is scratch,
-which every run replaces.
+A run is results/<name>.csv (one row per case) and results/<name>_daily.csv.gz (one row per case
+and day); --hourly adds results/<name>_hourly.csv.gz. Running a name again adds the cases it does
+not hold and leaves the others as they are; --overwrite starts it afresh. The default name is
+scratch, which every run replaces.
 """
 
 import argparse
@@ -77,7 +77,7 @@ def main():
     ap.add_argument("--workers", type=int, default=max(1, os.cpu_count() - 1), help="cases simulated at once")
     args = ap.parse_args()
 
-    paths = {table: RESULTS / f"{args.name}{suffix}.csv" for table, suffix in [("cases", ""), ("daily", "_daily"), ("hourly", "_hourly")]}
+    paths = {table: RESULTS / f"{args.name}{ending}" for table, ending in [("cases", ".csv"), ("daily", "_daily.csv.gz"), ("hourly", "_hourly.csv.gz")]}
     if args.overwrite or args.name == "scratch":
         for path in paths.values():
             path.unlink(missing_ok=True)

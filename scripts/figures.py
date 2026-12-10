@@ -5,7 +5,12 @@
               --days cuts a few days from a longer run, --forecast names the forecasts drawn, and
               --storm-scale draws the cases on a river with its storms scaled, over the inflow
               as observed
-    years     loss against perfect foresight by water year, with the part on storm days (a table)
+    years     loss against perfect foresight by water year, with the part on storm days (a table),
+              and how much of the revenue lost is energy not generated
+    rules     how often each real-time rule acted in each case of a run made with --hourly that
+              shares the first case's other settings (a table)
+    runs      the cases, solves and solve time of the runs of --name, a case that several of them
+              hold counted in the first (a table)
     segments  loss against perfect foresight for every case of the run, over the whole period and
               split by water year, kind of day, season and, in a run with NWM, model version (a table)
     around    mean loss by day around a storm, for a few pond sizes (a table)
@@ -69,7 +74,8 @@ INK, MUTED = "#333538", "#6b6e70"
 LABELS = {"perfect": "Perfect foresight", "persistence": "Persistence", "nwm": "NWM uncorrected", "nwm-shifted": "NWM"}
 ALL_DAYS = "all days"
 # How a line reads in the legend for each setting a sweep can draw lines by.
-BY_LABELS = {"storm_scale": "Storms × {:g}", "spring_storm_scale": "Spring storms × {:g}", "error_scale": "Forecast error × {:g}"}
+BY_LABELS = {"storm_scale": "Storms × {:g}", "spring_storm_scale": "Spring storms × {:g}", "error_scale": "Forecast error × {:g}",
+             "known_days": "Dam releases known {:g} days", "lead_h": "Schedule fixed {:g} h ahead"}
 AS_OBSERVED = ("storm_scale", "spring_storm_scale")  # the settings whose value of 1 is the river as it was
 # The periods a sweep can show, by the split of segment_losses they come from: each one's label and colour.
 SWEEP_PERIODS = {
@@ -94,6 +100,7 @@ SENSITIVITY = {
     "THE PLAN": [("window_days", [7], "Planning window: {} days", "{} days"), ("price_days", [7], "Prices known: {} days", "{} days"),
                  ("mu_scale", [0.5, 1.5], "Water value μ: ± 50%", "η × mean price")],
 }
+SAME_CFS = 1e-6       # flows this close are the same: the solver's noise
 SAME_MULTIPLE = 0.04  # two ponds' multiples of the base loss this close are drawn as one mark inside the other
 # The terms of a release its tornado shows, top to bottom, under their themes: each setting's title and how a value of it reads.
 RELEASE_TERMS = {"THE RELEASE": {"release_start_h": ("Start", "{:02.0f}:00"), "release_cfs": ("Flow", "{:,.0f} cfs"),
@@ -118,7 +125,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("config")
     ap.add_argument("figure", choices=FIGURES)
-    ap.add_argument("--name", nargs="+", default=["scratch"], help="the run to draw from; a tornado or peaks takes several")
+    ap.add_argument("--name", nargs="+", default=["scratch"], help="the run to draw from; a tornado, peaks or runs takes several")
     ap.add_argument("--split", choices=SWEEP_PERIODS, default="period",
                     help="the periods a sweep shows: storm windows by season beside the other days, or (storm) as one")
     ap.add_argument("--by", choices=SETTINGS, help="the setting a sweep's run also varies: a line for each of its values")
@@ -128,7 +135,7 @@ def main():
     ap.add_argument("--days", nargs=2, metavar=("FIRST", "LAST"),
                     help="the days an hourly figure shows, cut from a longer run, in a file named for the first; all of the run if left out")
     ap.add_argument("--forecast", nargs="+", choices=LABELS,
-                    help="the forecasts an hourly, pond, peaks, cost, psi or terms figure shows; all of the run's if left out")
+                    help="the forecasts an hourly, pond, peaks, cost, psi, terms or rules figure shows; all of the run's if left out")
     ap.add_argument("--storm-scale", type=float,
                     help="an hourly figure of the run's cases at this storm scale, with the inflow as observed under theirs")
     args = ap.parse_args()
@@ -137,7 +144,7 @@ def main():
     name = args.name[0]
     cases = read_cases(RESULTS / f"{name}.csv")
     time = {"hourly": "t", "daily": "day"}.get(rows_per)
-    rows = time and pd.read_csv(RESULTS / f"{name}_{rows_per}.csv", index_col=["case", time], parse_dates=[time])
+    rows = time and pd.read_csv(RESULTS / f"{name}_{rows_per}.csv.gz", index_col=["case", time], parse_dates=[time])
 
     inflow_cfs = mean_inflow(load_plant(args.config))
     own = load_plant(args.config, mean_inflow_cfs=inflow_cfs)
@@ -156,6 +163,10 @@ def main():
         draw(cases, path, own["model"]["storage_days"])
     elif args.figure == "terms":
         draw(cases, path)
+    elif args.figure == "runs":
+        draw({n: read_cases(RESULTS / f"{n}.csv") for n in args.name}, path)
+    elif args.figure == "rules":
+        draw(cases[cases["forecast"].isin(args.forecast)] if args.forecast else cases, rows, own, path)
     elif args.figure == "bias":
         draw(own, inputs, cases, path)
     elif args.figure == "around":
@@ -187,7 +198,7 @@ def main():
         runs = {f: rows.loc[case].loc[hours] for f, case in shown.items()}
         observed = rows.loc[cases_at(1.0)["perfect"]].loc[hours] if scale != 1 else None
         plant = plants[cases.index[0]]
-        daily = pd.read_csv(RESULTS / f"{name}_daily.csv", index_col=["case", "day"], parse_dates=["day"])
+        daily = pd.read_csv(RESULTS / f"{name}_daily.csv.gz", index_col=["case", "day"], parse_dates=["day"])
         days = slice(runs["perfect"].index[0].normalize(), runs["perfect"].index[-1].normalize())
         lost = {f: loss_by_day(plant, inputs, daily.loc[shown["perfect"]], daily.loc[case]).loc[days, ["loss_usd", "perfect_usd"]].sum()
                 for f, case in shown.items() if f != "perfect"}
@@ -307,9 +318,47 @@ def table_years(plant, inputs, runs, path):
     table["storm_loss_pct"] = 100 * table["storm_loss_usd"] / table["loss_usd"]
     table.to_csv(path, index=False)
     print(table.to_string(index=False, float_format=lambda x: f"{x:,.2f}"))
+    sold = {f: (plant["model"]["eta"] * daily["q"].sum(), daily["revenue"].sum()) for f, daily in runs.items()}  # MWh, $
     for f, t in table[table["water_year"] != "all"].groupby("forecast"):
+        not_generated = (sold["perfect"][0] - sold[f][0]) * sold["perfect"][1] / sold["perfect"][0]  # at perfect foresight's mean price
         print(f"\t{f}: mean loss {t['loss_usd'].mean():,.0f} $ a year; "
-              f"{t['loss_pct'].min():.2f}% to {t['loss_pct'].max():.2f}% by water year")
+              f"{t['loss_pct'].min():.2f}% to {t['loss_pct'].max():.2f}% by water year; "
+              f"{not_generated / (sold['perfect'][1] - sold[f][1]):.0%} of the revenue lost is energy not generated, the rest a lower price")
+
+
+def table_runs(runs, path):
+    """The size of a study: for each of `runs`, by name, its cases, those no earlier run holds,
+    and the solves and solve time (hours, summed over cases) of those."""
+    seen, rows = set(), []
+    for name, cases in runs.items():
+        settings = cases[SETTINGS].astype(str).agg("|".join, axis=1)
+        new = ~settings.isin(seen)
+        seen |= set(settings)
+        rows.append({"run": name, "cases": len(cases), "new_cases": int(new.sum()), "solves": int(cases.loc[new, "solves"].sum()),
+                     "solve_h": cases.loc[new, "wall_s"].sum() / 3600})
+    table = pd.DataFrame(rows)
+    table.loc[len(table)] = ["all", *table.drop(columns="run").sum()]
+    table.to_csv(path, index=False)
+    print(table.to_string(index=False, float_format=lambda x: f"{x:,.1f}"))
+
+
+def table_rules(cases, hourly, plant, path):
+    """How often each real-time rule acted in the cases that share the first one's settings other
+    than the forecast: one row per forecast, with the days its ramp link to the day before was
+    waived, the hours its turbines left the schedule, the hours they moved by more than the ramp
+    limit, and the hours a planned spill was not carried out in full."""
+    others = [c for c in SETTINGS if c != "forecast"]
+    shown = cases[(cases[others] == cases[others].iloc[0]).all(axis=1) & (cases["forecast"] != WHOLE_PERIOD)]
+    rows = []
+    for case, settings in shown.iterrows():
+        hours = hourly.loc[case]
+        rows.append({"forecast": settings["forecast"], "days": settings["solves"], "hours": len(hours),
+                     "ramp_waived_days": settings["ramp_waived_days"], "off_schedule_h": int(hours["forced"].sum()),
+                     "over_ramp_h": int((hours["q"].diff().abs() > plant["model"]["f_ramp"] + SAME_CFS).sum()),
+                     "spill_held_h": int((hours["s"] < hours["s_plan"] - SAME_CFS).sum())})
+    table = pd.DataFrame(rows)
+    table.to_csv(path, index=False)
+    print(table.to_string(index=False))
 
 
 def table_segments(cases, plants, inputs, daily, path):
@@ -970,7 +1019,8 @@ def plot_release_tornado(cases, path):
     plt.close(fig)
 
 
-FIGURES = {"hourly": (plot_hourly, "hourly", ".png"), "years": (table_years, "daily", ".csv"), "segments": (table_segments, "daily", ".csv"),
+FIGURES = {"hourly": (plot_hourly, "hourly", ".png"), "years": (table_years, "daily", ".csv"), "rules": (table_rules, "hourly", ".csv"),
+           "runs": (table_runs, None, ".csv"), "segments": (table_segments, "daily", ".csv"),
            "storms": (table_storms, "daily", ".csv"), "around": (table_around, "daily", ".csv"), "pond": (plot_pond, None, ".png"),
            "sweep": (plot_sweep, None, ".png"), "peaks": (plot_peaks, None, ".png"), "tornado": (plot_tornado, None, ".png"),
            "window": (plot_window, None, ".png"), "bias": (plot_bias, None, ".png"), "cost": (plot_releases, "daily", ".png"),

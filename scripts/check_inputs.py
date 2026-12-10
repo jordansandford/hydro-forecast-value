@@ -149,7 +149,8 @@ def report_balance(daily, plant):
     cap = plant["model"]["v_max"] / 24
     print(f"\tdaily residual (inflow - outflow, cfs): signed mean {r.mean():,.0f}; "
           f"|r| median {r.abs().median():,.0f}, p90 {r.abs().quantile(0.9):,.0f}; band = {cap:,.0f} cfs over a day")
-    print(f"\tdays within band: {daily['within_band'].mean():.1%} of {len(daily):,} complete days")
+    print(f"\tdays within band: {daily['within_band'].mean():.1%} of {len(daily):,} complete days; signed mean "
+          f"{r.mean() / daily['outflow_obs'].mean():.1%} of mean outflow; correlation of inflow with outflow {daily['inflow'].corr(daily['outflow_obs']):.2f}")
     m = r.groupby(r.index.month).mean()
     print("\tmonthly mean residual (cfs): " + ", ".join(f"{i}:{v:,.0f}" for i, v in m.items()))
 

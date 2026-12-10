@@ -51,6 +51,7 @@ from hydro.settings import COMMIT_H, MU_LOOKBACK_DAYS, PERSISTENCE_H, RELEASE_CO
 
 TOL = 1e-6  # cfs·h beyond a pond limit before the real-time step deviates
 CHECK_TOL = 1e-3  # cfs or cfs·h by which a realized schedule may miss a hard rule (solver precision)
+RELEASE_TOL = 1  # cfs below its flow before an hour of a release counts as short
 SETTLEMENTS = ("two-settlement", "day-ahead")
 WHOLE_PERIOD = "whole-period"  # in place of a forecast: one LP over the whole period, the bound on any plan
 
@@ -83,7 +84,7 @@ def planning_prices(lmp, known_h, later_price):
     return prices
 
 
-def release_costs(plant, inputs, release_flow, release_days, solver="highs"):
+def release_day_costs(plant, inputs, release_flow, release_days):
     """Cost ($) of a release on each release day, for ψ. A plan of the days around it
     (RELEASE_COST_DAYS_AROUND either side), on the inflow and prices that arrived and from the
     pond's starting level, is solved without the release and with it; the cost is the difference
@@ -102,7 +103,7 @@ def release_costs(plant, inputs, release_flow, release_days, solver="highs"):
         for flow in (None, release):
             try:
                 plans.append(solve_window(plant, window["lmp_da"], window["inflow"], plant["model"]["v_start"],
-                                          water_value(plant, inputs, t0), flow, None, solver)["obj"])
+                                          water_value(plant, inputs, t0), flow)["obj"])
             except InfeasibleWindow:  # no plan can hold it: not a day a release would be put on
                 break
         if len(plans) == 2:
@@ -110,7 +111,7 @@ def release_costs(plant, inputs, release_flow, release_days, solver="highs"):
     return pd.Series(costs)
 
 
-def plan_window(plant, prices, inflow_fc, v0, mu, release_flow, announced, owed, psi, prev_q, solver="highs"):
+def plan_window(plant, prices, inflow_fc, v0, mu, release_flow, announced, owed, psi, prev_q):
     """Solve a planning window of whole days. When no schedule satisfies every rule, rules give way
     in the order of the hierarchy until one does: first the ramp link to the hour before the
     window, then the releases its periods owe on days still open, then the announced releases,
@@ -123,7 +124,7 @@ def plan_window(plant, prices, inflow_fc, v0, mu, release_flow, announced, owed,
     while True:
         for link in links:
             try:
-                return solve_window(plant, prices, inflow_fc, v0, mu, release_flow, link, solver, announced, owed, psi), link != prev_q
+                return solve_window(plant, prices, inflow_fc, v0, mu, release_flow, link, announced, owed, psi), link != prev_q
             except InfeasibleWindow:
                 pass
         held = [day for day, z in announced.items() if z]
@@ -203,7 +204,7 @@ def two_settlement_revenue(plant, lmp_da, lmp_rt, q_plan, q):
 
 def run_rolling(plant, inputs, start, end, forecast, window_days, forecast_days, known_days, price_days,
                 forecast_components, release_flow, release_pick, release_period_weeks, release_notice_days, release_psi,
-                mu_scale, lead_h, settlement, error_scale, solver="highs"):
+                mu_scale, lead_h, settlement, error_scale):
     """Simulate daily rolling operation from `start` to `end` (inclusive days), as the module
     docstring describes it.
 
@@ -268,7 +269,7 @@ def run_rolling(plant, inputs, start, end, forecast, window_days, forecast_days,
         believed = delivered | {t0 - pd.Timedelta(days=1)} if day_before_due else delivered
         z_announced, owed = owed_releases(days, release_days, periods, quotas, announced, believed)
         if any(after for _, _, after in owed) and costs is None:
-            costs = release_costs(plant, inputs, release_flow, release_days, solver)
+            costs = release_day_costs(plant, inputs, release_flow, release_days)
         psi = release_values(days, release_days, periods, z_announced, owed, costs, release_psi)
         past = past_price(inputs, t0)
         mu = mu_scale * p["eta"] * past
@@ -277,7 +278,7 @@ def run_rolling(plant, inputs, start, end, forecast, window_days, forecast_days,
         v0_plan, prev_q_plan = v0, prev_q
         if lead_h > 0 and day_before is not None:
             v0_plan, prev_q_plan = projected_start(plant, day_before, fc_from_fixing[:lead_h], lead_h)
-        plan, ramp_waived = plan_window(plant, prices, inflow_fc, v0_plan, mu, release, z_announced, owed, psi, prev_q_plan, solver)
+        plan, ramp_waived = plan_window(plant, prices, inflow_fc, v0_plan, mu, release, z_announced, owed, psi, prev_q_plan)
         for i, z in plan["z"].items():  # a release is announced only if the plan holds it
             if i <= release_notice_days and days[i] not in announced:
                 announced[days[i]] = z
@@ -289,7 +290,7 @@ def run_rolling(plant, inputs, start, end, forecast, window_days, forecast_days,
 
         inflow = window["inflow"].to_numpy()[today]
         realized = realize_day(plant, plan["q"][today], plan["s"][today], inflow, v0, required)
-        if due and not cancelled and not (realized["release_short"] > 1).any():
+        if due and not cancelled and not (realized["release_short"] > RELEASE_TOL).any():
             delivered.add(t0)
         hourly.append(pd.DataFrame({
             "lmp_da": window["lmp_da"].to_numpy()[today], "lmp_rt": window["lmp_rt"].to_numpy()[today],
@@ -299,9 +300,8 @@ def run_rolling(plant, inputs, start, end, forecast, window_days, forecast_days,
             "q": realized["q"], "s": realized["s"], "v": realized["v"],
             "forced": realized["forced"], "release_short": realized["release_short"],
         }, index=window.index[today]))
-        log.append({"day": t0.date(), "mu": mu, "obj": plan["obj"], "v_end_plan": plan["v"][-1], "v0": v0, "v0_plan": v0_plan,
-                    "ramp_waived": ramp_waived, "release_cancelled": cancelled,
-                    "solve_time": plan["solve_time"]})
+        log.append({"day": t0.date(), "mu": mu, "obj": plan["obj"], "v_end_plan": plan["v"][-1], "ramp_waived": ramp_waived,
+                    "release_cancelled": cancelled, "solve_time": plan["solve_time"]})
 
         day_before = {"v0": v0, "v": realized["v"], "q_plan": plan["q"][today], "s_plan": plan["s"][today],
                       "release_flow": required}
@@ -318,7 +318,7 @@ def run_rolling(plant, inputs, start, end, forecast, window_days, forecast_days,
     return out, pd.DataFrame(log)
 
 
-def run_whole_period(plant, inputs, start, end, release_flow, solver="highs"):
+def run_whole_period(plant, inputs, start, end, release_flow):
     """One LP over all of `start` to `end` (inclusive days) on actual inflow and prices, with a
     release on every day that has a release flow: the most any plan can earn, which rolling
     perfect foresight is measured against. The water left at the end is valued as a period is
@@ -334,7 +334,7 @@ def run_whole_period(plant, inputs, start, end, release_flow, solver="highs"):
     release_flow = release_flow.loc[window.index].to_numpy()
     inflow = window["inflow"].to_numpy()
     mu = water_value(plant, inputs, window.index[-1] + pd.Timedelta(hours=1))
-    plan = solve_window(plant, window["lmp_da"], inflow, p["v_start"], mu, release_flow, None, solver)
+    plan = solve_window(plant, window["lmp_da"], inflow, p["v_start"], mu, release_flow)
     realized = realize_day(plant, plan["q"], plan["s"], inflow, p["v_start"], release_flow)
     out = pd.DataFrame({
         "lmp_da": window["lmp_da"], "lmp_rt": window["lmp_rt"], "inflow": inflow, "inflow_fc": inflow,
@@ -346,9 +346,8 @@ def run_whole_period(plant, inputs, start, end, release_flow, solver="highs"):
     out["elev_ft"] = plant["reservoir"]["band_ft"][0] + out["v"] / p["cfs_h_per_ft"]
     out["revenue"] = out["lmp_da"] * p["eta"] * out["q"]
     assert_hard_rules(plant, out)
-    log = pd.DataFrame([{"day": t0.date(), "mu": mu, "obj": plan["obj"], "v_end_plan": plan["v"][-1], "v0": p["v_start"],
-                         "v0_plan": p["v_start"], "ramp_waived": False, "release_cancelled": False,
-                         "solve_time": plan["solve_time"]}])
+    log = pd.DataFrame([{"day": t0.date(), "mu": mu, "obj": plan["obj"], "v_end_plan": plan["v"][-1], "ramp_waived": False,
+                         "release_cancelled": False, "solve_time": plan["solve_time"]}])
     return out, log
 
 

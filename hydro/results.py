@@ -14,7 +14,7 @@ from hydro.inputs import day_kinds, forecast_columns, storm_windows, water_year
 from hydro.plant import CFS_H_PER_AF
 from hydro.settings import MISSED_RELEASE_USD
 from hydro.releases import period_quotas, period_start, release_schedule
-from hydro.simulate import WHOLE_PERIOD, run_rolling, run_whole_period, water_value
+from hydro.simulate import RELEASE_TOL, WHOLE_PERIOD, run_rolling, run_whole_period, water_value
 
 # The columns that identify a case in a results table.
 SETTINGS = ["plant", "start", "end", "forecast", "error_scale", "window_days", "forecast_days", "known_days", "price_days",
@@ -212,7 +212,7 @@ def daily_totals(hourly, log):
         "off_plan": (hourly["q"] - hourly["q_plan"]).abs().resample("D").sum(),
         "v": by_day["v"].last(),
         "forced_h": by_day["forced"].sum(),
-        "release_short_h": (hourly["release_short"] > 1).resample("D").sum(),
+        "release_short_h": (hourly["release_short"] > RELEASE_TOL).resample("D").sum(),
     })
     plans = log.set_index(pd.DatetimeIndex(log["day"]))
     daily["mu"], daily["plan_obj"], daily["plan_end_value"] = plans["mu"], plans["obj"], plans["mu"] * plans["v_end_plan"]

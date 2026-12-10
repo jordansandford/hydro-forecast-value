@@ -29,15 +29,11 @@ import numpy as np
 import pyomo.environ as pyo
 from pyomo.contrib.solver.common.util import NoFeasibleSolutionError
 
-SOLVERS = {"highs": "highs", "gurobi": "gurobi_direct"}
-
-
 class InfeasibleWindow(Exception):
     """No schedule satisfies every constraint of the window."""
 
 
-def solve_window(plant, lmp, inflow, v0, mu, release_flow=None, prev_q=None, solver="highs", announced=None, owed=(),
-                 psi=None):
+def solve_window(plant, lmp, inflow, v0, mu, release_flow=None, prev_q=None, announced=None, owed=(), psi=None):
     """Solve one planning window of H hours.
 
     lmp           price per hour ($/MWh)
@@ -46,15 +42,13 @@ def solve_window(plant, lmp, inflow, v0, mu, release_flow=None, prev_q=None, sol
     mu            value of water left at the end ($/cfs·h)
     release_flow  flow a release holds, per hour (cfs; 0 where none)
     prev_q        turbine flow in the hour before the window (cfs); None for no ramp link
-    solver        a key of SOLVERS
     announced     z_d, 1 or 0, by release day already decided (day 0 is the first 24 hours). A
                   release day left out is still to choose; None announces a release on every one
     owed          (D_p, N_p, M_p) for each period with a day to choose
     psi           ψ by release day ($ per release); zero where left out
 
     Outputs: dict with q, s (cfs) and v (end-of-hour storage, cfs·h) per hour; z (release or not,
-             by day with a release flow); obj ($); balance_dual (dual of the water balance,
-             $/cfs·h per hour; NaN in a MILP); and solve_time (s)
+             by day with a release flow); obj ($); and solve_time (s)
     """
     lmp, inflow = np.asarray(lmp, float), np.asarray(inflow, float)
     H = len(lmp)
@@ -83,9 +77,7 @@ def solve_window(plant, lmp, inflow, v0, mu, release_flow=None, prev_q=None, sol
     # Create model
     m = pyo.ConcreteModel()
     choosing = any(d not in announced for d in D)
-    if not choosing:  # an LP: a MILP has no duals
-        m.dual = pyo.Suffix(direction=pyo.Suffix.IMPORT)
-    opt = pyo.SolverFactory(SOLVERS[solver])
+    opt = pyo.SolverFactory("highs")
 
     # Variables, with (2) pond range and (3) turbine capacity as bounds
     m.q = pyo.Var(T, bounds=(0, q_max))            # turbine flow (cfs)
@@ -94,7 +86,7 @@ def solve_window(plant, lmp, inflow, v0, mu, release_flow=None, prev_q=None, sol
     m.z = pyo.Var(D, domain=pyo.Binary if choosing else pyo.UnitInterval)  # 1 if day d has a release
 
     # A release day already announced is no longer a decision. With none left to choose z is
-    # declared continuous, so the solver sees an LP and returns duals
+    # declared continuous, so the solver sees an LP
     for d in D:
         if d in announced:
             m.z[d].fix(announced[d])
@@ -146,6 +138,5 @@ def solve_window(plant, lmp, inflow, v0, mu, release_flow=None, prev_q=None, sol
         "v": np.array([pyo.value(m.v[t]) for t in T]),
         "z": {d: round(pyo.value(m.z[d])) for d in D},
         "obj": pyo.value(m.obj),
-        "balance_dual": np.array([m.dual.get(m.balance[t], np.nan) if hasattr(m, "dual") else np.nan for t in T]),
         "solve_time": tend - tstart,
     }

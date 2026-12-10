@@ -25,7 +25,7 @@ from hydro.simulate import SETTLEMENTS, WHOLE_PERIOD, inputs_for_run
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("config")
+    ap.add_argument("config", help="plant config, such as config/wilder.yaml")
     ap.add_argument("--start", default=BASE["start"], help="first simulated day")
     ap.add_argument("--end", default=BASE["end"], help="last simulated day")
     ap.add_argument("--forecast", nargs="+", default=BASE["forecast"], choices=[*FORECASTS, WHOLE_PERIOD],
@@ -49,7 +49,7 @@ def main():
                     help="days before a chosen release day's schedule is fixed that it is announced")
     ap.add_argument("--error-scale", nargs="+", type=float, default=[BASE["error_scale"]],
                     help="multiplies each forecast's error: 1 is the forecast as made, 0 perfect foresight")
-    ap.add_argument("--window-days", nargs="+", type=int, default=[BASE["window_days"]])
+    ap.add_argument("--window-days", nargs="+", type=int, default=[BASE["window_days"]], help="days each daily solve plans")
     ap.add_argument("--forecast-days", nargs="+", type=int, default=[BASE["forecast_days"]],
                     help="days of each window the forecast covers; a longer window sees the seasonal mean inflow after them")
     ap.add_argument("--known-days", nargs="+", type=int, default=[BASE["known_days"]],
@@ -60,7 +60,8 @@ def main():
     ap.add_argument("--forecast-components", nargs="+", default=[BASE["forecast_components"]],
                     help='inflow components a forecast must predict, joined by "+", the rest being known; '
                          "those the plant config marks if left out")
-    ap.add_argument("--mu-scale", nargs="+", type=float, default=[BASE["mu_scale"]])
+    ap.add_argument("--mu-scale", nargs="+", type=float, default=[BASE["mu_scale"]],
+                    help="multiplies the water value μ in the solves")
     ap.add_argument("--storm-scale", nargs="+", type=float, default=[BASE["storm_scale"]],
                     help="multiplies the storm part of natural inflow in the storm windows of June to February")
     ap.add_argument("--spring-storm-scale", nargs="+", type=float, default=[BASE["spring_storm_scale"]],

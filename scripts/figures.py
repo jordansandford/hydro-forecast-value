@@ -124,13 +124,13 @@ plt.rcParams.update({"font.family": "sans-serif", "font.sans-serif": ["Arial", "
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("config")
+    ap.add_argument("config", help="plant config, such as config/wilder.yaml")
     ap.add_argument("figure", choices=FIGURES)
     ap.add_argument("--name", nargs="+", default=["scratch"], help="the run to draw from; a tornado, peaks or runs takes several")
     ap.add_argument("--split", choices=SWEEP_PERIODS, default="period",
                     help="the periods a sweep shows: storm windows by season beside the other days, or (storm) as one")
     ap.add_argument("--by", choices=SETTINGS, help="the setting a sweep's run also varies: a line for each of its values")
-    ap.add_argument("--panels", nargs="+", default=[ALL_DAYS], choices=[ALL_DAYS, *{p for s in SWEEP_PERIODS.values() for p in s}],
+    ap.add_argument("--panels", nargs="+", default=[ALL_DAYS], choices=[ALL_DAYS, *dict.fromkeys(p for s in SWEEP_PERIODS.values() for p in s)],
                     help="with --by, the days each panel shows: all of them, or a period of the split")
     ap.add_argument("--usd", action="store_true", help="a sweep's loss in a period in $ thousand a year too, in a panel before its share of revenue")
     ap.add_argument("--days", nargs=2, metavar=("FIRST", "LAST"),
@@ -144,8 +144,8 @@ def main():
     draw, rows_per, ending = FIGURES[args.figure]
     name = args.name[0]
     cases = read_cases(RESULTS / f"{name}.csv")
-    time = {"hourly": "t", "daily": "day"}.get(rows_per)
-    rows = time and pd.read_csv(RESULTS / f"{name}_{rows_per}.csv.gz", index_col=["case", time], parse_dates=[time])
+    time_col = {"hourly": "t", "daily": "day"}.get(rows_per)
+    rows = pd.read_csv(RESULTS / f"{name}_{rows_per}.csv.gz", index_col=["case", time_col], parse_dates=[time_col]) if time_col else None
 
     inflow_cfs = mean_inflow(load_plant(args.config))
     own = load_plant(args.config, mean_inflow_cfs=inflow_cfs)
@@ -871,7 +871,7 @@ def release_cases(cases):
     return alike.assign(case=alike.index), base, base["solves"] / 365.25
 
 
-def plot_releases(cases, plants, inputs, daily, path):
+def plot_release_cost(cases, plants, inputs, daily, path):
     """What releases cost a year, at the base's start hour. The table of release_costs for every
     release case is written beside the figure, and the hindsight costs beside that.
 
@@ -1006,7 +1006,7 @@ def plot_release_psi(cases, plants, inputs, daily, path):
         plt.close(fig)
 
 
-def plot_release_tornado(cases, path):
+def plot_release_terms(cases, path):
     """The cost of one release delivered for each case that changes the base (release_cases) in
     one of RELEASE_TERMS under the base's forecast, a row for each change (draw_changes), the
     dearest of a term first. Days chosen are one a week and the season's usual number in the
@@ -1040,8 +1040,8 @@ FIGURES = {"hourly": (plot_hourly, "hourly", ".png"), "years": (table_years, "da
            "runs": (table_runs, None, ".csv"), "segments": (table_segments, "daily", ".csv"),
            "storms": (table_storms, "daily", ".csv"), "around": (table_around, "daily", ".csv"), "pond": (plot_pond, None, ".png"),
            "sweep": (plot_sweep, None, ".png"), "peaks": (plot_peaks, None, ".png"), "tornado": (plot_tornado, None, ".png"),
-           "window": (plot_window, None, ".png"), "bias": (plot_bias, None, ".png"), "cost": (plot_releases, "daily", ".png"),
-           "psi": (plot_release_psi, "daily", ".png"), "terms": (plot_release_tornado, None, ".png")}
+           "window": (plot_window, None, ".png"), "bias": (plot_bias, None, ".png"), "cost": (plot_release_cost, "daily", ".png"),
+           "psi": (plot_release_psi, "daily", ".png"), "terms": (plot_release_terms, None, ".png")}
 
 
 if __name__ == "__main__":

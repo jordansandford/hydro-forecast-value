@@ -23,7 +23,7 @@ STORM_SCALE = 2.0                     # the storm scale at which the scaled rive
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("config")
+    ap.add_argument("config", help="plant config, such as config/wilder.yaml")
     ap.add_argument("--start", default=BASE["start"])
     ap.add_argument("--end", default=BASE["end"])
     args = ap.parse_args()

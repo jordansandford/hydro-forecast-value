@@ -1,34 +1,43 @@
 """Rolling-window operation.
 
-For each day: forecast inflow for the window, solve the window LP, commit day 1's hourly
-schedule, play it against actual inflow (deviating only to stay within the pond
-range, and spilling only what the pond cannot hold), settle it, and start the next day from
-the realized pond level. The forecast covers the first forecast_days days of the window and
-upstream releases are known for the first known_days; later days are planned on each
-component's seasonal mean, the same for every forecast. Prices are known for the first
-price_days; later days are planned on the mean price of the year before, the one μ is built
-from. Two-settlement pays the schedule the day-ahead price and the deviation from it the
-real-time price. The schedule is fixed lead_h hours before the day starts, on the forecast
-made then and the pond level projected then; at midnight, with the pond level measured, when
-lead_h is 0.
+Each day: forecast inflow for the window, solve it, commit the first day's hourly schedule, play
+that schedule against actual inflow, settle it, and start the next day from the realized pond
+level.
 
-Rule hierarchy: the pond range and minimum flow are hard; a recreational release gives way to
-them, and the ramp limit to all three. In the real-time step, forced deviations ignore the ramp,
-and a release is cut short before the pond leaves its range. At the day boundary, if the turbine
-flow inherited from the previous day makes the window infeasible (e.g. turbines high, pond nearly
-empty, less inflow than expected), the ramp link to that previous hour is waived for that day
-only; if the window's releases still cannot all be met, it is planned without the latest of them.
-A release its own day's plan gives up is cancelled: the schedule is public a day ahead, so it is
-not attempted in real time. Such days are logged (ramp_waived, release_cancelled).
+What a plan sees. The forecast covers the window's first forecast_days and upstream releases are
+known for its first known_days; after them each inflow component is its seasonal mean, the same
+for every forecast. Prices are known for the first price_days, and after them are the mean price
+of the year before, the one μ is built from. The schedule is fixed lead_h hours before its day
+starts, on the forecast made then and the pond level projected then; at midnight, on the pond
+level measured, when lead_h is 0.
+
+Settlement. Two-settlement pays the schedule the day-ahead price and the deviation from it the
+real-time price.
+
+Rule hierarchy. The pond range and minimum flow are hard; a recreational release gives way to
+them, and the ramp limit to all three.
+- In real time the schedule is left only to keep a hard rule. Those forced deviations ignore the
+  ramp, a release is cut short before the pond leaves its range, and a planned spill is made only
+  for water the pond cannot hold or a required flow needs.
+- At the day boundary, the turbine flow inherited from the day before can make the window
+  infeasible (turbines high, pond nearly empty, less inflow than expected). The ramp link to that
+  hour is then waived for the day; if the window's releases still cannot all be met, it is
+  planned without the latest of them.
+- A release its own day's plan gives up is cancelled: the schedule is public a day ahead, so it
+  is not attempted in real time.
+Such days are logged (ramp_waived, release_cancelled).
 
 Release days are the plant's calendar, or chosen: each period of a number of weeks owes a number
-of releases among its release days, and a day's is announced, as held or not, a notice period before its schedule is
-fixed. Until then it is open and each plan chooses it anew. A release is announced only if the
-plan making the announcement holds it, so one cancelled later was undone by a newer forecast; a
-period that cannot hold what it owes misses it. A period owes again a release that was cancelled
-or cut short, for as long as one of its days is still open; a schedule fixed before the day before
-has run takes that day's release as delivered. A period that runs past the window is planned
-with ψ, the value of a release made now in place of a later one.
+of releases among its release days.
+- A day is announced, as held or not, a notice period before its schedule is fixed. Until then
+  it is open and each plan chooses it anew.
+- A release is announced only if the plan making the announcement holds it, so one cancelled
+  after that was undone by a newer forecast.
+- A period owes again a release that was cancelled or cut short, for as long as one of its days
+  is still open; one that cannot hold what it owes misses it.
+- A schedule fixed before the day before has run takes that day's release as delivered.
+- A period that runs past the window is planned with ψ, the value of a release made now in place
+  of a later one.
 """
 
 import numpy as np
@@ -75,9 +84,11 @@ def planning_prices(lmp, known_h, later_price):
 
 
 def release_costs(plant, inputs, release_flow, release_days, solver="highs"):
-    """What a release on each release day costs ($), for ψ: the objective of a plan of the days
-    around it without the release less that of the same plan with it, on the inflow and prices that arrived,
-    from the pond's starting level. It depends on no forecast, so every forecast is given the same ψ."""
+    """Cost ($) of a release on each release day, for ψ. A plan of the days around it
+    (RELEASE_COST_DAYS_AROUND either side), on the inflow and prices that arrived and from the
+    pond's starting level, is solved without the release and with it; the cost is the difference
+    between their objectives. No forecast enters, so every forecast is given the same ψ. A day
+    with no feasible plan, or without the data for one, is left out."""
     H = 24 * (2 * RELEASE_COST_DAYS_AROUND + 1)
     costs = {}
     for day in release_days:
@@ -100,10 +111,10 @@ def release_costs(plant, inputs, release_flow, release_days, solver="highs"):
 
 
 def plan_window(plant, prices, inflow_fc, v0, mu, release_flow, announced, owed, psi, prev_q, solver="highs"):
-    """Solve a planning window of whole days, giving way by the rule hierarchy when no schedule
-    satisfies every rule: first the ramp link to the hour before the window, then the releases its
-    periods owe on days still open, then the announced releases, the latest day's first, until one
-    does. release_flow, announced, owed and psi are solve_window's.
+    """Solve a planning window of whole days. When no schedule satisfies every rule, rules give way
+    in the order of the hierarchy until one does: first the ramp link to the hour before the
+    window, then the releases its periods owe on days still open, then the announced releases,
+    the latest day's first. release_flow, announced, owed and psi are solve_window's.
 
     Outputs: (plan, whether the ramp link was waived)
     """
@@ -193,24 +204,27 @@ def two_settlement_revenue(plant, lmp_da, lmp_rt, q_plan, q):
 def run_rolling(plant, inputs, start, end, forecast, window_days, forecast_days, known_days, price_days,
                 forecast_components, release_flow, release_pick, release_period_weeks, release_notice_days, release_psi,
                 mu_scale, lead_h, settlement, error_scale, solver="highs"):
-    """Simulate daily rolling operation from `start` to `end` (inclusive days).
+    """Simulate daily rolling operation from `start` to `end` (inclusive days), as the module
+    docstring describes it.
 
-    inputs are those of inputs_for_run, for the longest window and lead run on them.
-    forecast_components names the inflow components the forecast must predict; the others are
-    known. A forecast component is planned on its seasonal mean after the window's first
-    forecast_days days, a known one after its first known_days, and prices on the past year's
-    mean after the first price_days. release_flow is the flow a recreational release holds, per
-    hour of inputs (cfs; hydro.releases): each period of release_period_weeks weeks owes
-    release_pick releases among its days with one (None for every such day; a period cut short
-    owes its share), a day's is
-    announced release_notice_days before its schedule is fixed, and release_psi is the rule of
-    release_value for a period that runs past the window. mu_scale multiplies μ in the solves
-    only. error_scale
-    multiplies the forecast's error (hydro.forecasts). Each day's
-    schedule is fixed lead_h hours before the day starts, on the forecast made then, and its
-    plan starts from the pond level projected then (the first day starts from the run's given
-    level). settlement is one of SETTLEMENTS; two-settlement needs real-time prices for every
-    simulated day.
+    inputs                those of inputs_for_run, for the longest window and lead run on them
+    forecast              the forecast method (hydro.forecasts.FORECASTS)
+    window_days           days each plan covers
+    forecast_days         days of the window the forecast covers; seasonal means after them
+    known_days            days of the window the known components are known; seasonal means after
+    price_days            days of the window with known prices; the past year's mean after them
+    forecast_components   names of the components the forecast must predict; the rest are known
+    release_flow          flow a recreational release holds, per hour of inputs (cfs; 0 where none)
+    release_pick          releases a period owes among its release days, chosen by the plans; None
+                          holds one on every release day. A period cut short owes its share
+    release_period_weeks  weeks in a period; 0 is the whole season
+    release_notice_days   days before its schedule is fixed that a release day is announced
+    release_psi           rule for ψ in a period that runs past the window (releases.release_value)
+    mu_scale              multiplies μ in the solves only
+    lead_h                hours before a day starts that its schedule is fixed. The first day
+                          starts from the run's given pond level
+    settlement            one of SETTLEMENTS; two-settlement needs real-time prices for every day
+    error_scale           multiplies the forecast's error (hydro.forecasts)
 
     Outputs: (hourly table of the committed and realized schedule, log with one row per daily solve)
     """
@@ -305,10 +319,10 @@ def run_rolling(plant, inputs, start, end, forecast, window_days, forecast_days,
 
 
 def run_whole_period(plant, inputs, start, end, release_flow, solver="highs"):
-    """One LP over all of `start` to `end` (inclusive days) on actual inflow and prices, a release on
-    every day with a release flow, with the
-    water left at the end valued as a period is scored: the most any plan can earn, which rolling
-    perfect foresight is measured against. The plan is played like any committed day.
+    """One LP over all of `start` to `end` (inclusive days) on actual inflow and prices, with a
+    release on every day that has a release flow: the most any plan can earn, which rolling
+    perfect foresight is measured against. The water left at the end is valued as a period is
+    scored, and the plan is played like any committed day.
 
     Outputs: as run_rolling, with the one solve in the log
     """

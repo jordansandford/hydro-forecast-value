@@ -2,7 +2,7 @@
 # The study, call by call: the runs, then the tables and figures drawn from them. A --name is a
 # run; a run made by several calls holds the cases of each. Run from the repo root, .venv active.
 # A run simulates only the cases its name does not hold yet, so with results/ as stored the runs
-# do nothing, and with results/ empty this is the whole study. RUN=echo lists the calls.
+# do nothing, and with results/ empty this is the whole study. RUN=echo FIG=echo lists the calls.
 set -e
 RUN=${RUN:-python -m scripts.run}
 FIG=${FIG:-python -m scripts.figures}

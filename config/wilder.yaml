@@ -1,73 +1,70 @@
 # Wilder Dam (Connecticut River, NH/VT). Great River Hydro, FERC P-1892, ISO-NE.
-# Only sourced values, in source units. hydro/plant.py derives model units (cfs·h, MWh/cfs·h).
+# Sourced values only, in source units; hydro/plant.py derives model units.
 # Sources:
-#   NH 401  = NH DES Water Quality Certification 2025-FERC-003 (filed 2025-04-21)
 #   VT 401  = VT ANR 401 Certification (filed 2025-04-17)
 #   FEIS    = FERC Final Environmental Impact Statement (2026-01-30)
+#   PAD     = TransCanada Hydro Northeast, Wilder Pre-Application Document (2012-10-30)
 #   AW 2024 = American Whitewater et al. comments to FERC (2024-05-13)
 #   AW 2025 = Appalachian Mountain Club and American Whitewater comments on the draft EIS (2025-08-28)
-#   PAD     = TransCanada Hydro Northeast, Wilder Pre-Application Document (2012-10-30)
-#   USGS    = drainage areas from the USGS site records
 #   FMF     = Fifteen Mile Falls (P-2077) LIHI recertification application (2022)
+#   USGS    = drainage areas from the USGS site records
 
 name: wilder
 ferc_project: P-1892
 
 price:
   iso: isone
-  node_id: 620                    # UN.WILDER 13.8WILD (name contains two spaces; filter by ID)
+  node_id: 620                    # UN.WILDER 13.8WILD (two spaces in the name: filter by ID)
 
 station:
-  q_max_cfs: 10700                # maximum station discharge with all units running (PAD p. 2-32; VT 401 p. 44;
-                                  # FEIS p. 2-10 footnote). The FEIS text also gives an approximate 11,700
-  capacity_mw: 35.6               # authorized capacity, the generator nameplates 2 × 16.2 + 3.2 MW (FEIS §2.1).
-                                  # Energy per unit of water is capacity_mw / q_max_cfs
+  q_max_cfs: 10700                # all units running (PAD p. 2-32; VT 401 p. 44; FEIS p. 2-10 footnote).
+                                  # The FEIS text also gives about 11,700
+  capacity_mw: 35.6               # authorized: the nameplates, 2 × 16.2 + 3.2 MW (FEIS §2.1)
 
 reservoir:
-  band_ft: [382.0, 384.5]         # current practice, VT 401 ¶73-75 (authorized 380.0-385.0)
-  storage_af_per_ft: 2670         # FEIS Table 3.3.2-8: 13,350 AF usable over 5 ft
+  band_ft: [382.0, 384.5]         # current practice (VT 401 ¶73-75); 380.0-385.0 is authorized
+  storage_af_per_ft: 2670         # 13,350 AF usable over 5 ft (FEIS Table 3.3.2-8)
 
 flows:
-  min_flow_cfs: 675               # current license minimum flow (or inflow, if less), VT 401
-  ramp_cfs_per_h: 4000            # turbine flow; spill exempt. Between the p95 (2,850) and p99 (4,790) of the observed hourly
-                                  # change in outflow over water years 2018-2026 (scripts/check_inputs.py)
+  min_flow_cfs: 675               # current license minimum, or inflow if less (VT 401)
+  ramp_cfs_per_h: 4000            # turbine flow; spill exempt. Between the p95 (2,850) and p99 (4,790) of the observed
+                                  # hourly change in outflow, water years 2019-2026 (scripts/check_inputs.py)
 
 inflow:
-  # Inflow = sum of components, each a USGS gauge × scale, shifted by lag_h.
-  # forecast: true -> forecast (persistence / NWM / perfect); false -> treated as known.
-  # less: components taken out of this one (its gauge measures their water too).
+  # Inflow is the sum of the components, each a USGS gauge × scale, arriving lag_h hours later.
+  #   forecast  true: a forecast must predict it; false: known to the plan
+  #   less      components taken out of this one, whose gauge measures their water too
   components:
     - name: regulated             # CT at Wells River less the Passumpsic: below Fifteen Mile Falls (same owner)
       site: "01138500"
-      lag_h: 8                    # McIndoes -> Wilder travel time (AW 2024; VT 401). Not verifiable from data
+      lag_h: 8                    # McIndoes to Wilder (AW 2024; VT 401); not verifiable from data
       scale: 1.0
       forecast: false
       less: [passumpsic]
     - name: passumpsic            # Passumpsic River at Passumpsic: joins above McIndoes, which cannot store it
       site: "01135500"
-      lag_h: 14                   # 8 h as above + 6 h to the Wells River gauge (best fit, scripts/check_inputs.py)
-      scale: 1.3                  # the licence's proration of this gauge as McIndoes inflow (FMF)
+      lag_h: 14                   # the 8 h above + 6 h to the Wells River gauge (best fit, scripts/check_inputs.py)
+      scale: 1.3                  # the license's proration of this gauge as McIndoes inflow (FMF)
       forecast: true
-      nwm_feature_id: 4572379     # NWM reach at USGS 01135500 (NWPS gauge PASV1 crosswalk)
-    - name: natural               # White River at West Hartford: unregulated proxy for the
-      site: "01144000"            # ~731 mi² ungauged local area
+      nwm_feature_id: 4572379     # NWM reach at the gauge (NWPS PASV1 crosswalk)
+    - name: natural               # White River at West Hartford: unregulated proxy for the ~731 mi² ungauged local area
+      site: "01144000"
       lag_h: 0
-      scale: 1.059                # drainage-area ratio (3,375 − 2,644) / 690 mi²: Wilder Dam (FEIS §2.1) less
-                                  # CT at Wells River, over White River at West Hartford (USGS)
+      scale: 1.059                # by drainage area, (3,375 − 2,644) / 690 mi²: Wilder Dam (FEIS §2.1) less CT at
+                                  # Wells River, over the White River gauge (USGS)
       forecast: true
-      nwm_feature_id: 6084505     # NWM reach at USGS 01144000 (NWPS gauge WEHV1 crosswalk). NWM starts this reach from the
-                                  # gauge through v3.0 and the next one upstream, 6084503, from v3.1 (the files' nudge values)
+      nwm_feature_id: 6084505     # NWM reach at the gauge (NWPS WEHV1 crosswalk)
   validation:
-    # Observed outflow = Σ scale × gauge. Wilder: West Lebanon − 1.039 × White (White joins below Wilder)
+    # Observed outflow, to check the inflow against: CT at West Lebanon less the White River, which joins below Wilder
     outflow:
       - {site: "01144500", scale: 1.0}      # CT at West Lebanon
-      - {site: "01144000", scale: -1.039}   # White River below its gauge and small tributaries above West Lebanon,
-                                            # by drainage area: (4,092 − 3,375) / 690 mi² (PAD §3.5; USGS)
+      - {site: "01144000", scale: -1.039}   # the White River and small tributaries above West Lebanon, by drainage
+                                            # area: (4,092 − 3,375) / 690 mi² (PAD §3.5; USGS)
 
 recreation:
-  # Sumner Falls, 9 miles below the dam. The release asked for there (AW 2025 p. 8): "between 10 a.m. and 2 p.m.
-  # on weekend days between Memorial Day and Columbus Day", "a total flow of up to 5000 cfs as calculated at
-  # Sumner Falls". Taken at the dam: the White River and two smaller ones join above the falls, about 2 h downstream
+  # Sumner Falls, 9 miles below the dam. The release asked for there (AW 2025 p. 8): up to 5,000 cfs at the falls,
+  # 10 a.m. to 2 p.m. on weekend days from Memorial Day to Columbus Day. Taken at the dam: the White River and two
+  # smaller ones join above the falls, about 2 h downstream
   flow_cfs: 5000                  # the main wave is surfable at 4,700-6,700 cfs (VT 401 finding 413)
   hours: [10, 14]                 # hour-beginning EST, [start, end)
-  season: ["05-30", "10-13"]      # first and last day, month-day: they hold those weekend days in every year
+  season: ["05-30", "10-13"]      # first and last day (month-day): they hold those weekend days in every year

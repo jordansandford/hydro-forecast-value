@@ -1,10 +1,10 @@
 """One planning window of the hydro dispatch model (Pyomo).
 
     max   Σ_t λ_t η q_t + μ v_H + ψ Σ_d z_d              energy revenue + value of water left + value of releases made
-    s.t.  v_t = v_{t-1} + I_t − q_t − s_t       ∀t      (1) water balance (cfs·h, 1-h steps)
+    s.t.  v_t = v_{t-1} + Î_t − q_t − s_t       ∀t      (1) water balance (cfs·h, 1-h steps)
           v_min ≤ v_t ≤ v_max                   ∀t      (2) licensed pond range
           0 ≤ q_t ≤ q_max                       ∀t      (3) turbine capacity
-          q_t + s_t ≥ min(F_min, I_t)           ∀t      (4) minimum flow (or inflow, if less)
+          q_t + s_t ≥ min(F_min, Î_t)           ∀t      (4) minimum flow (or inflow, if less)
           |q_t − q_{t-1}| ≤ F_ramp              ∀t      (5) ramping of turbine flow (spill exempt)
           q_t + s_t ≥ F_rec z_d                 d ∈ D, t ∈ T_d^rec   (6) recreational release
           Σ_{d ∈ D_p} z_d ≤ N_p                 ∀p      (7) no more releases than period p still owes
@@ -40,17 +40,21 @@ def solve_window(plant, lmp, inflow, v0, mu, release_flow=None, prev_q=None, sol
                  psi=None):
     """Solve one planning window of H hours.
 
-    Per hour: lmp ($/MWh), forecast inflow (cfs), release_flow (cfs a release holds on its day; 0
-    where none). v0 is the storage at the start (cfs·h), mu the value of water left at the end
-    ($/cfs·h) and prev_q the turbine flow in the hour before the window (cfs; None for no ramp
-    link). announced maps a release day of the window (day 0 is its first 24 hours) to its z_d, 1
-    or 0; a release day it leaves out is still to choose, and None announces a release on every
-    one. owed holds (D_p, N_p, M_p) for each period with a day to choose, and psi maps a release
-    day to the ψ of its period ($ per release; zero where left out).
+    lmp           price per hour ($/MWh)
+    inflow        forecast inflow per hour (cfs)
+    v0            storage at the start (cfs·h)
+    mu            value of water left at the end ($/cfs·h)
+    release_flow  flow a release holds, per hour (cfs; 0 where none)
+    prev_q        turbine flow in the hour before the window (cfs); None for no ramp link
+    solver        a key of SOLVERS
+    announced     z_d, 1 or 0, by release day already decided (day 0 is the first 24 hours). A
+                  release day left out is still to choose; None announces a release on every one
+    owed          (D_p, N_p, M_p) for each period with a day to choose
+    psi           ψ by release day ($ per release); zero where left out
 
-    Outputs: dict with q, s (cfs) and v (end-of-hour storage, cfs·h) per hour, z (release or not,
-             by day with a release flow), obj ($), balance_dual (dual of the water balance,
-             $/cfs·h per hour; NaN in a MILP) and solve_time (s)
+    Outputs: dict with q, s (cfs) and v (end-of-hour storage, cfs·h) per hour; z (release or not,
+             by day with a release flow); obj ($); balance_dual (dual of the water balance,
+             $/cfs·h per hour; NaN in a MILP); and solve_time (s)
     """
     lmp, inflow = np.asarray(lmp, float), np.asarray(inflow, float)
     H = len(lmp)

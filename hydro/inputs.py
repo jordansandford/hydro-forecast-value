@@ -30,11 +30,14 @@ def build_inputs(plant, start, end):
 def observed_inputs(plant, start, end):
     """Hourly input table for one plant over [start, end], on a naive fixed-EST index.
 
-    Columns: lmp_da and lmp_rt, the day-ahead and real-time price ($/MWh; lmp_rt is empty before
-    isone.FIRST_DAY["rt"]); one per inflow component, scaled, lagged and net of the components
-    taken out of it (cfs); inflow, their sum;
-    outflow_obs from the validation gauges, if configured; approved, True if every gauge value
-    used in the row is USGS-approved.
+    Columns:
+        lmp_da, lmp_rt  day-ahead and real-time price ($/MWh); lmp_rt is empty before
+                        isone.FIRST_DAY["rt"]
+        <component>     one per inflow component: scaled, lagged and net of the components taken
+                        out of it (cfs)
+        inflow          their sum (cfs)
+        outflow_obs     from the validation gauges, if configured (cfs)
+        approved        True if every gauge value used in the row is USGS-approved
     """
     comps = plant["inflow"]["components"]
     validation = plant["inflow"].get("validation", {}).get("outflow", [])
@@ -74,12 +77,14 @@ def observed_inputs(plant, start, end):
 
 
 def scale_storms(plant, observed, storm_scale, spring_storm_scale):
-    """`observed` inputs with the storms of the forecast components scaled. In each storm window
-    a component's storm part is its flow above the straight line joining its flow at the window's
-    first and last hours; that part is multiplied by spring_storm_scale in a window whose natural
-    inflow is highest in SPRING_MONTHS and by storm_scale in any other. Outside the windows, and
-    for the known components, the river is as observed. A window cut by an end of `observed` is
-    scaled over the part that is there."""
+    """`observed` inputs with the storms of the forecast components scaled.
+
+    In each storm window a component's storm part is its flow above the straight line joining its
+    flow at the window's first and last hours. That part is multiplied by spring_storm_scale in a
+    window whose natural inflow is highest in SPRING_MONTHS and by storm_scale in any other.
+    Outside the windows, and for the known components, the river is as observed. A window cut by
+    an end of `observed` is scaled over the part that is there.
+    """
     names = [c["name"] for c in plant["inflow"]["components"]]
     scaled = observed.copy()
     for window in storm_windows(plant, observed)[0].itertuples():
@@ -148,11 +153,13 @@ def storm_days(plant, inputs):
 def storm_windows(plant, inputs):
     """The storm windows of `inputs`, each a run of consecutive storm-window days, numbered from 1.
 
-    Outputs: (one row per window: first_day; days, its length; storms, how many it
-             holds, and rise_cfs, the largest rise among them; peak_day, its day of highest
-             natural inflow; peak_cfs, its highest total inflow; above_capacity, the share of its
-             hours with total inflow above turbine capacity,
-             the window each day of `inputs` is in, 0 for a day in none)
+    Outputs: (table, window). table has one row per window:
+                 first_day, days   its first day and its length
+                 storms, rise_cfs  the storms it holds and the largest rise among them
+                 peak_day          its day of highest natural inflow
+                 peak_cfs          its highest total inflow
+                 above_capacity    the share of its hours with total inflow above turbine capacity
+             window is the window each day of `inputs` is in, 0 for a day in none
     """
     in_window = storm_days(plant, inputs)
     window = (in_window & ~in_window.shift(fill_value=False)).cumsum().where(in_window, 0)

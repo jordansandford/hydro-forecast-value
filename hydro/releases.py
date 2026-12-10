@@ -88,11 +88,15 @@ def owed_releases(days, release_days, periods, quotas, announced, delivered):
 
 
 def release_value(costs, first, last, share, rule):
-    """ψ ($ per release) for a period that owes releases past the window, from the cost of a
-    release on the release days of the other years that fall between the days of the year of
-    `first` and `last`, or within SEASONAL_SMOOTHING_DAYS of them: with rule "ratio", the cost below which `share` of them fall (the releases
-    still to place over the days left to hold them, so a release is made where it costs less than
-    the dearest one it would otherwise need); with "mean", their mean."""
+    """ψ ($ per release) for a period that owes releases past the window.
+
+    It comes from `costs`, the cost of a release on each release day: those of the other years
+    that fall between the days of the year of `first` and `last`, or within
+    SEASONAL_SMOOTHING_DAYS of them. With rule "ratio" it is the cost below which `share` of them
+    fall, where `share` is the releases still to place over the days left to hold them, so a
+    release is made where it costs less than the dearest one it would otherwise need. With "mean"
+    it is their mean.
+    """
     near = pd.Timedelta(days=SEASONAL_SMOOTHING_DAYS)
     month_day = costs.index.strftime("%m-%d")
     past = costs[(costs.index.year != first.year) & (month_day >= f"{first - near:%m-%d}") & (month_day <= f"{last + near:%m-%d}")]

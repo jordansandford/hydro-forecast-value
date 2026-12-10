@@ -34,13 +34,17 @@ def case_settings(plant, start, end, forecast, error_scale, window_days, forecas
                   release_period_weeks, release_notice_days, release_psi, mu_scale, lead_h, settlement):
     """A case as the results tables identify it: one value per column of SETTINGS.
 
-    price_days None is the whole window. forecast_components is names joined by "+", or None for
-    those the plant config marks; it is stored in the config's order. Perfect foresight and the
-    whole-period LP have no error to scale: theirs is stored as 1. release_on is days of the
-    week joined by "+", stored in the week's order, or "none"; a release's flow, start and length are
-    the plant's own where None, and stored as 0 in a case with no releases. Where release_pick is
-    None there is nothing to choose: it is stored as 0, with a period and a notice of 0 and no ψ.
-    A period of 0 weeks is the whole season.
+    Settings that name the same case are stored the same way:
+        price_days            the whole window where None
+        forecast_components   names joined by "+", in the config's order; those the plant config
+                              marks where None
+        error_scale           1 for perfect foresight and the whole-period LP, which have no error
+        release_on            days of the week joined by "+", in the week's order, or "none"
+        release_cfs, release_start_h, release_length_h
+                              the plant's own where None; 0 in a case with no releases
+        release_pick          0 where None: there is nothing to choose, so the period and the
+                              notice are 0 and release_psi is "none"
+        release_period_weeks  0 is the whole season
     """
     names = [c["name"] for c in plant["inflow"]["components"]]
     chosen = forecast_columns(plant) if forecast_components is None else forecast_components.split("+")
@@ -98,15 +102,20 @@ def case_settings(plant, start, end, forecast, error_scale, window_days, forecas
 
 
 def run_case(plant, inputs, case):
-    """Simulate one case, given by its case_settings on the plant they were made for, and summarize it.
-    A WHOLE_PERIOD case is one LP over the period; its other settings only name the rolling cases
-    it stands beside.
+    """Simulate one case, given by its case_settings on the plant they were made for, and summarize
+    it. A WHOLE_PERIOD case is one LP over the period; its other settings only name the rolling
+    cases it stands beside.
 
-    Outputs: (row, daily, hourly). row holds the case's settings, its period totals, the releases
-             its weeks owe, its count of days with a release due (announced), of those on which
-             some hour fell short of it and of those whose plan gave the release up, the days whose plan gave up its ramp link, and its
-             solve statistics; daily is the
-             hourly table's daily_totals.
+    Outputs: (row, daily, hourly). daily is the hourly table's daily_totals. row holds the case's
+             settings, its period_metrics and:
+                 releases_owed       what its periods owe
+                 releases_due        days with a release announced
+                 releases_short      those on which some hour fell short of the flow
+                 releases_cancelled  those whose own day's plan gave the release up
+                 releases_missed     those owed and not delivered in full
+                 ramp_waived_days    days whose plan gave up its ramp link
+                 solves, solve_ms    its solves and their mean time
+                 wall_s              the time the whole case took
     """
     t_start = time.time()
     release_days = [] if case["release_on"] == "none" else case["release_on"].split("+")
@@ -153,10 +162,13 @@ def read_cases(path):
 
 
 def loss_vs_perfect(table):
-    """Add loss_usd and loss_pct: storage-adjusted revenue below the perfect-foresight case that
-    shares the SHARED settings (NaN where there is none). A WHOLE_PERIOD case's is negative: what
-    rolling perfect foresight falls short of it. And missed_usd: the releases it misses beyond
-    that case's, a release owed and not delivered in full, at MISSED_RELEASE_USD each."""
+    """Add each case's loss against the perfect-foresight case that shares its SHARED settings (NaN
+    where there is none):
+        loss_usd, loss_pct  storage-adjusted revenue below that case's. A WHOLE_PERIOD case's is
+                            negative: what rolling perfect foresight falls short of it
+        missed_usd          the releases it misses beyond that case's, a release owed and not
+                            delivered in full, at MISSED_RELEASE_USD each
+    """
     perfect = table[table["forecast"] == "perfect"].set_index(SHARED)
     out = table.drop(columns=["loss_usd", "loss_pct", "missed_usd"], errors="ignore")
     paired = pd.MultiIndex.from_frame(out[SHARED])
@@ -168,9 +180,12 @@ def loss_vs_perfect(table):
 
 
 def release_costs(table):
-    """Add what each case's releases cost. release_cost_usd: the storage-adjusted revenue of the
-    case with no releases that shares its other settings, less its own (NaN where there is none).
-    releases_delivered: those owed and not missed. release_usd_each: the cost over them."""
+    """Add what each case's releases cost:
+        release_cost_usd    the storage-adjusted revenue of the case with no releases that shares
+                            its other settings, less its own (NaN where there is none)
+        releases_delivered  those owed and not missed
+        release_usd_each    the cost over them
+    """
     others = [c for c in SETTINGS if c not in RELEASE]
     none = table[table["release_on"] == "none"].set_index(others)["adj_revenue"]
     out = table.copy()
@@ -268,13 +283,13 @@ def paired_cases(cases):
 
 
 def segment_losses(cases, plants, inputs, daily):
-    """Loss against perfect foresight for each of paired_cases: one row per case and segment,
-    where the splits are the whole period ("all"),
-    water_year, day_kind, season, storm (storm windows and the other days) and period (the same,
-    with spring's storm windows apart from the rest of the year's). A run with an NWM case is also
-    split by nwm_version, the model behind the forecast in hand when each day's schedule was fixed,
-    for every case whose schedules are fixed as far ahead as an NWM case's.
-    loss_share_pct is the segment's part of its case's loss.
+    """Loss against perfect foresight for each of paired_cases: one row per case and segment.
+
+    The splits are the whole period ("all"), water_year, day_kind, season, storm (storm windows
+    and the other days) and period (the same, with spring's storm windows apart from the rest of
+    the year's). A run with an NWM case is also split by nwm_version, the model behind the
+    forecast in hand when each day's schedule was fixed, for every case whose schedules are fixed
+    as far ahead as an NWM case's. loss_share_pct is the segment's part of its case's loss.
     """
     nwm_leads = set(cases.loc[cases["forecast"].isin(NWM_FORECASTS), "lead_h"])  # NWM is stored for schedules fixed this far ahead
     kinds = day_kinds(plants[cases.index[0]], inputs)  # pond size does not enter
@@ -301,8 +316,8 @@ def segment_losses(cases, plants, inputs, daily):
 
 
 def mean_around(by_day, days, before, after):
-    """The mean of a table by day on each day counted from each of `days`, from `before` days before
-    it to `after` days after, over those of `days` whose whole span the table holds.
+    """The mean of a table by day around each of `days`: for each day counted from `before` days
+    before it to `after` days after, the mean over those of `days` whose whole span the table holds.
 
     Outputs: (one row per day counted, 0 being the day itself; how many of `days` it is the mean of)
     """
@@ -314,11 +329,14 @@ def mean_around(by_day, days, before, after):
 
 
 def storm_losses(cases, plants, inputs, daily):
-    """Loss against perfect foresight by storm window for each of paired_cases: one row per case
-    and window that the case's period touches, with the window as storm_windows describes it, the
-    season of its day of highest natural inflow, and its part of loss_by_day. error_days is the
-    largest of the case's running_errors on the window's days, in days of mean inflow, the unit
-    of storage_days. loss_share_pct is the window's part of its case's loss."""
+    """Loss against perfect foresight by storm window for each of paired_cases: one row per case and
+    window that the case's period touches.
+
+    A row holds the window as storm_windows describes it, the season of its day of highest natural
+    inflow, and its part of loss_by_day. error_days is the largest of the case's running_errors on
+    the window's days, in days of mean inflow, the unit of storage_days. loss_share_pct is the
+    window's part of its case's loss.
+    """
     windows, window = storm_windows(plants[cases.index[0]], inputs)  # pond size does not enter
     windows.insert(windows.columns.get_loc("peak_day"), "season", windows["peak_day"].dt.month.map(SEASONS))
     tables, errors = [], {}

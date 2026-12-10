@@ -82,9 +82,9 @@ def inflow_forecast(plant, inputs, t0, hours, forecast, forecast_h=None, known_h
 
 
 def running_errors(plant, inputs, days, forecast, lead_h, components=None, error_scale=1.0):
-    """For each of `days`, the furthest the forecast behind its schedule would carry the pond from
-    its plan during the day: the largest size, over the day's hours, of the running sum of forecast
-    less actual inflow since the schedule was fixed, lead_h hours before the day (cfs·h)."""
+    """How far each day's forecast would carry the pond from its plan (cfs·h), for each of `days`:
+    the largest absolute running sum of forecast less actual inflow over the day's hours, counted
+    from when its schedule was fixed, lead_h hours before the day."""
     errors = []
     for day in days:
         t0 = day - pd.Timedelta(hours=lead_h)

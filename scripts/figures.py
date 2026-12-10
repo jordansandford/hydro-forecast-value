@@ -87,9 +87,10 @@ SWEEP_PERIODS = {
 # before and after the day of peak flow.
 AROUND_PONDS = (0.1, None, 5.0)
 AROUND_DAYS = (3, 6)
-# The sensitivity figure, top to bottom: under each theme, a row for a setting changed from the base case, with the value it takes
-# (of several, a pond shows the one that moves its loss most), how the row reads and how the base case's value reads. Components
-# forecast read as their share of mean inflow. A forecast's row is its loss over persistence's.
+# The sensitivity figure, top to bottom: under each theme, a row for one setting changed from the base case. A row is
+# (setting, the values it takes, how the row reads, how the base case's value reads). Where it takes several values,
+# each pond shows the one that moves its loss most. Components forecast read as their share of mean inflow, and a
+# forecast's row is its loss over persistence's.
 SENSITIVITY = {
     "THE RIVER": [("forecast_components", ["regulated+passumpsic+natural"], "Inflow forecast: {:.0%}", "{:.0%}"),
                   ("known_days", [1], "Dam flows known: {} day", "{} days"),
@@ -102,7 +103,7 @@ SENSITIVITY = {
 }
 SAME_CFS = 1e-6       # flows this close are the same: the solver's noise
 SAME_MULTIPLE = 0.04  # two ponds' multiples of the base loss this close are drawn as one mark inside the other
-# The terms of a release its tornado shows, top to bottom, under their themes: each setting's title and how a value of it reads.
+# The rows of the terms figure, top to bottom, under their themes: each setting's title and how a value of it reads.
 RELEASE_TERMS = {"THE RELEASE": {"release_start_h": ("Start", "{:02.0f}:00"), "release_cfs": ("Flow", "{:,.0f} cfs"),
                                  "release_length_h": ("Length", "{:.0f} h")},
                  "THE DAYS": {"release_on": ("Day", "{}"), "release_pick": ("Days chosen", "{}")}}
@@ -218,15 +219,17 @@ def main():
 
 
 def plot_hourly(plant, inputs, runs, lost, path, observed=None):
-    """Blue is perfect foresight throughout: in the inflow panel it is the actual inflow, and the
-    dashed lines are the forecasts each method made when that day's schedule was fixed.
-    The inflow panel shows only the part that is forecast: known components such as upstream
-    releases are identical in every case, so subtracting them isolates the forecast error.
-    `lost` gives each forecast's loss_usd over the hours shown and the perfect_usd it is a share
-    of, for the legend. Perfect foresight's outflow is shaded under the others'. A dot on a pond
-    level is an hour the schedule could not be kept.
-    Where the runs are on a river with its storms scaled, `observed` is perfect foresight on the
-    observed river, and its inflow is drawn in grey under theirs.
+    """Price, the inflow that is forecast, outflow and pond level by hour, a line for each forecast.
+
+    Blue is perfect foresight throughout: in the inflow panel it is the actual inflow, and the
+    dashed lines are the forecasts each method made when that day's schedule was fixed. The inflow
+    panel shows only the part that is forecast: known components such as upstream releases are the
+    same in every case, so leaving them out isolates the forecast error. Perfect foresight's outflow
+    is shaded under the others'. A dot on a pond level is an hour the schedule could not be kept.
+
+    `lost` gives each forecast's loss_usd over the hours shown and the perfect_usd it is a share of,
+    for the legend. Where the runs are on a river with its storms scaled, `observed` is perfect
+    foresight on the observed river, and its inflow is drawn in grey under theirs.
     """
     perfect = runs["perfect"]
     t = perfect.index
@@ -362,6 +365,7 @@ def table_rules(cases, hourly, plant, path):
 
 
 def table_segments(cases, plants, inputs, daily, path):
+    """The table of segment_losses. Printed over the whole period, with the settings the run varies."""
     table = segment_losses(cases, plants, inputs, daily)
     table.to_csv(path, index=False)
     varied = [c for c in SETTINGS if table[c].nunique() > 1]
@@ -548,9 +552,12 @@ def plot_sweep(cases, segments, path, plant, split, by, shown, usd):
 
 
 def forecast_errors(config, case):
-    """A case's mean forecast error (days of mean inflow), as running_errors measures it: on
-    ordinary days; over the storm windows, of the largest in each; and the same over the windows
-    outside spring. Storm windows are those of the river as observed."""
+    """A case's mean forecast error (days of mean inflow), as running_errors measures it. Storm
+    windows are those of the river as observed.
+
+    Outputs: (the mean on ordinary days, the mean over the storm windows of the largest error in
+             each, the same over the windows outside spring)
+    """
     inflow_cfs = mean_inflow(load_plant(config))
     span = case["start"], case["end"], case["window_days"], case["lead_h"]
     observed = load_plant(config, mean_inflow_cfs=inflow_cfs)
@@ -566,15 +573,19 @@ def forecast_errors(config, case):
 
 
 def plot_peaks(runs, config, path, forecasts):
-    """The pond size at which the loss peaks against the forecast error: a point for the ordinary
-    days and one for the storm days of each sweep of pond sizes in `runs`, each a run's table of
-    segment_losses. A sweep is the cases of a run that share its first case's settings other than
-    pond size, the forecast (one of `forecasts`, any if None) and the scales of its error and of
-    the storms; one an earlier run holds is left out. A plant's config is beside `config`.
+    """The pond size at which the loss peaks against the forecast error. The table goes beside the
+    figure.
+
+    There is a point for the ordinary days and one for the storm days of each sweep of pond sizes
+    in `runs`, each a run's table of segment_losses. A sweep is the cases of a run that share its
+    first case's settings other than pond size, the forecast (one of `forecasts`, any if None) and
+    the scales of its error and of the storms; one an earlier run holds is left out. A plant's
+    config is beside `config`.
+
     The peak is the pond with the highest loss, on a bar over the ponds whose loss is at least
-    NEAR_PEAK of it. The error is forecast_errors' for those days; with
-    storms scaled, the storm days are those outside spring, whose storms are the ones scaled.
-    A sweep with its error or its storms scaled is drawn hollow. The table goes beside the figure.
+    NEAR_PEAK of it. The error is forecast_errors' for those days; with storms scaled, the storm
+    days are those outside spring, whose storms are the ones scaled. A sweep with its error or its
+    storms scaled is drawn hollow.
     """
     varied = ["forecast", "error_scale", "storm_scale"]
     fixed = [c for c in SETTINGS if c not in ("storage_days", *varied)]
@@ -861,13 +872,16 @@ def release_cases(cases):
 
 
 def plot_releases(cases, plants, inputs, daily, path):
-    """What releases cost a year, at the base's start hour. Left, under perfect foresight, against
-    how many are owed: a calendar that adds days of the week, days chosen over the season, and
-    the cheapest days with the whole season known (hindsight_frontier). Right, at the base's
-    number owed: the calendar, one a week with the day chosen, and that many chosen over the
-    season, a bar for each forecast, with its missed releases at MISSED_RELEASE_USD on top. The
-    table of release_costs for every release case is written beside the figure, and the
-    hindsight costs beside that."""
+    """What releases cost a year, at the base's start hour. The table of release_costs for every
+    release case is written beside the figure, and the hindsight costs beside that.
+
+    Left, under perfect foresight, against how many are owed: a calendar that adds days of the
+    week, days chosen over the season, and the cheapest days with the whole season known
+    (hindsight_frontier).
+    Right, at the base's number owed: the calendar, one a week with the day chosen, and that many
+    chosen over the season. There is a bar for each forecast, with its missed releases at
+    MISSED_RELEASE_USD on top.
+    """
     alike, base, years = release_cases(cases)
     alike.drop(columns="case").to_csv(path.with_suffix(".csv"))
     plain = (alike[["release_cfs", "release_length_h"]] == base[["release_cfs", "release_length_h"]]).all(axis=1)
@@ -932,11 +946,14 @@ def plot_releases(cases, plants, inputs, daily, path):
 
 def plot_release_psi(cases, plants, inputs, daily, path):
     """The two rules for ψ against the number of releases owed a year, for days chosen over the
-    season at the base's flow, start, length and notice. Left: what the rule costs, its cost
-    under perfect foresight above that of the cheapest days with the season known
-    (hindsight_frontier). Right: what the result leans on the rule, the cost under persistence
-    above that under perfect foresight, with a band of its standard error across the seasons
-    the run holds from their start."""
+    season at the base's flow, start, length and notice.
+
+    Left: what a rule costs, its cost under perfect foresight above that of the cheapest days with
+    the season known (hindsight_frontier).
+    Right: what a forecast is worth under each rule, the cost under persistence above that under
+    perfect foresight, with a band of its standard error across the seasons the run holds from
+    their start.
+    """
     alike, base, years = release_cases(cases)
     same = ["release_cfs", "release_start_h", "release_length_h"]
     season = alike[(alike[same] == base[same]).all(axis=1) & (alike["release_pick"] > 0) & (alike["release_period_weeks"] == 0)

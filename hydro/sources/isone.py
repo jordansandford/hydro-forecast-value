@@ -1,7 +1,7 @@
 """ISO-NE hourly LMPs from the public daily CSV reports (one file per day, all nodes).
 
-These are ISO-NE's current public reports; its web-services API needs an account, which
-graders would not have. Files are ~2.5 MB each, so only the requested node's rows are kept.
+These are ISO-NE's current public reports; its web-services API needs an account, which a
+reader would not have. Files are ~2.5 MB each, so only the requested node's rows are kept.
 One local file per market and node (data/raw/isone/<market>_<node>.csv). get_lmp downloads
 only the days not already stored, and appends them.
 """
